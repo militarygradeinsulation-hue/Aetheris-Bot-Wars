@@ -395,7 +395,7 @@ export const GarageRosterModal: React.FC<GarageRosterModalProps> = ({
     <div
       role="dialog"
       aria-label="Garage Bot Roster & Fusion Lab"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-6 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/88 p-3 sm:p-6"
     >
       <div className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-slate-700/90 bg-[#11151C] shadow-2xl">
         {/* Modal Header */}

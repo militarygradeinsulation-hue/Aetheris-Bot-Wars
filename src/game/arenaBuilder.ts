@@ -5,13 +5,15 @@ import {
   arenaWearTexture,
   concreteNormalTexture,
   lightShaftTexture,
-  steelDeckNormalTexture,
+  steelDeckNormalTextureTiled,
   woodNormalTexture,
   softDotTexture,
   brushedMetalTexture,
   concreteTexture,
   grimeRoughnessTexture,
+  grimeRoughnessTextureTiled,
   hazardStripeTexture,
+  loadCachedImageTexture,
   woodCrateTexture,
 } from './proceduralTextures';
 import {
@@ -151,7 +153,9 @@ export function buildArenaEnvironment(
   arenaId: ArenaId,
   textures: ProceduralTexturePack,
   castShadow = true,
+  options?: { skipCrowd?: boolean },
 ): BuiltArenaScene {
+  const skipCrowd = Boolean(options?.skipCrowd);
   const spec = ARENA_CATALOG[arenaId];
   const half = spec.halfSize;
   const group = new THREE.Group();
@@ -185,13 +189,9 @@ export function buildArenaEnvironment(
   const floorGeo = new THREE.PlaneGeometry(half * 2, half * 2);
   floorGeo.rotateX(-Math.PI / 2);
   // Worn steel deck: satin, not mirror. Roughness varies with grime so lights break up naturally.
-  const floorRough = grimeRoughnessTexture().clone();
-  floorRough.repeat.set(5, 5);
-  floorRough.needsUpdate = true;
+  const floorRough = grimeRoughnessTextureTiled(5, 5);
   // 4m steel plates with seams, bolts, weld beads and gouges
-  const floorNormal = steelDeckNormalTexture().clone();
-  floorNormal.repeat.set(half / 2, half / 2);
-  floorNormal.needsUpdate = true;
+  const floorNormal = steelDeckNormalTextureTiled(half / 2, half / 2);
   const floorMat = new THREE.MeshPhysicalMaterial({
     map: textures.arenaFloor,
     bumpMap: textures.metalBrushBump,
@@ -251,17 +251,15 @@ export function buildArenaEnvironment(
   group.add(centerRing);
 
   // Official Aetheris Bot Wars / Lovable Expert Partner '26 Brand Texture + THE ARCHITECT Developer Logo
-  const brandTex = new THREE.TextureLoader().load(
+  const maxTexAniso = textures.armorWeave.anisotropy || 4;
+  const brandTex = loadCachedImageTexture(
     '/assets/aistudio/WhatsApp_Image_2026-11-16_at_3.53.53_PM_9a533155.jpeg',
+    maxTexAniso,
   );
-  brandTex.colorSpace = THREE.SRGBColorSpace;
-  brandTex.anisotropy = textures.armorWeave.anisotropy || 4;
-
-  const devLogoTex = new THREE.TextureLoader().load(
+  const devLogoTex = loadCachedImageTexture(
     '/assets/aistudio/nano-banana-2_take_this_image_and_create_a_logo_out_of_it_Token_HSL_Usage_--background_220_15_-0_1__11fa74ed.jpg',
+    maxTexAniso,
   );
-  devLogoTex.colorSpace = THREE.SRGBColorSpace;
-  devLogoTex.anisotropy = textures.armorWeave.anisotropy || 4;
 
   const floorBrandMat = new THREE.MeshStandardMaterial({
     map: brandTex,
@@ -747,9 +745,11 @@ export function buildArenaEnvironment(
     }
   }
 
-  const crowdCount = crowdSeeds.length;
+  const crowdCount = skipCrowd ? 0 : crowdSeeds.length;
   const maxAniso = textures.armorWeave.anisotropy || 4;
-  const { faceTex, jacketTex } = createCrowdTextures(maxAniso);
+  const { faceTex, jacketTex } = skipCrowd
+    ? { faceTex: null as THREE.CanvasTexture | null, jacketTex: null as THREE.CanvasTexture | null }
+    : createCrowdTextures(maxAniso);
 
   // Sculpted Anatomical Lower Body (thighs + shins + shoes, grounded at y=0)
   const legParts: THREE.BufferGeometry[] = [];
@@ -866,13 +866,13 @@ export function buildArenaEnvironment(
   });
   materials.push(legsMat, torsoMat, headMat, hairMat, capMat, armMat, phoneMat, pennantMat);
 
-  const crowdLegs = new THREE.InstancedMesh(legsGeo, legsMat, crowdCount);
-  const crowdTorsos = new THREE.InstancedMesh(torsoGeo, torsoMat, crowdCount);
-  const crowdHeads = new THREE.InstancedMesh(headGeo, headMat, crowdCount);
-  const crowdHair = new THREE.InstancedMesh(hairGeo, hairMat, crowdCount);
-  const crowdCaps = new THREE.InstancedMesh(capGeo, capMat, crowdCount);
-  const crowdLeftArms = new THREE.InstancedMesh(armGeo, armMat, crowdCount);
-  const crowdRightArms = new THREE.InstancedMesh(armGeo, armMat, crowdCount);
+  const crowdLegs = new THREE.InstancedMesh(legsGeo, legsMat, Math.max(1, crowdCount));
+  const crowdTorsos = new THREE.InstancedMesh(torsoGeo, torsoMat, Math.max(1, crowdCount));
+  const crowdHeads = new THREE.InstancedMesh(headGeo, headMat, Math.max(1, crowdCount));
+  const crowdHair = new THREE.InstancedMesh(hairGeo, hairMat, Math.max(1, crowdCount));
+  const crowdCaps = new THREE.InstancedMesh(capGeo, capMat, Math.max(1, crowdCount));
+  const crowdLeftArms = new THREE.InstancedMesh(armGeo, armMat, Math.max(1, crowdCount));
+  const crowdRightArms = new THREE.InstancedMesh(armGeo, armMat, Math.max(1, crowdCount));
   const crowdPhones = new THREE.InstancedMesh(phoneGeo, phoneMat, Math.max(1, phoneCount));
   const crowdPennants = new THREE.InstancedMesh(pennantGeo, pennantMat, Math.max(1, pennantCount));
 
@@ -932,19 +932,33 @@ export function buildArenaEnvironment(
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
   });
 
-  group.add(
-    crowdLegs,
-    crowdTorsos,
-    crowdHeads,
-    crowdHair,
-    crowdCaps,
-    crowdLeftArms,
-    crowdRightArms,
-    crowdPhones,
-    crowdPennants,
-  );
+  if (!skipCrowd) {
+    group.add(
+      crowdLegs,
+      crowdTorsos,
+      crowdHeads,
+      crowdHair,
+      crowdCaps,
+      crowdLeftArms,
+      crowdRightArms,
+      crowdPhones,
+      crowdPennants,
+    );
+  }
 
+  let lastCrowdUpdate = -1;
+  let lastCrowdExcitement = -1;
   const updateCrowdTransforms = (time: number, excitement: number) => {
+    if (skipCrowd || crowdCount === 0) return;
+    if (
+      lastCrowdUpdate >= 0 &&
+      time - lastCrowdUpdate < 0.044 &&
+      Math.abs(excitement - lastCrowdExcitement) < 0.15
+    ) {
+      return;
+    }
+    lastCrowdUpdate = time;
+    lastCrowdExcitement = excitement;
     const jumpAmp = 0.02 + excitement * 0.22;
     const speed = 2.0 + excitement * 4.8;
 
@@ -1110,10 +1124,8 @@ export function buildArenaEnvironment(
   updateCrowdTransforms(0, 0.15);
 
   const disposeCrowdTextures = () => {
-    faceTex.dispose();
-    jacketTex.dispose();
-    brandTex.dispose();
-    devLogoTex.dispose();
+    faceTex?.dispose();
+    jacketTex?.dispose();
   };
 
   // 7. Hazard & Destructible Prop Registries
@@ -1917,20 +1929,24 @@ export function buildArenaEnvironment(
   const flashes = new THREE.Points(flashGeo, flashMat);
   group.add(flashes);
   let flashTimer = 0;
+  let lastAtmosTime = 0;
   const baseSyncCrowd = updateCrowdTransforms;
   const syncCrowdWithAtmosphere = (time: number, excitement: number) => {
+    if (skipCrowd) return;
     baseSyncCrowd(time, excitement);
-    // Camera flashes pop more often when the crowd is excited
-    flashTimer -= 1 / 60;
+    const dt = lastAtmosTime > 0 ? Math.min(0.1, Math.max(0, time - lastAtmosTime)) : 0.016;
+    lastAtmosTime = time;
+    // Camera flashes pop more often when the crowd is excited (zero buffer re-upload)
+    flashTimer -= dt;
     if (flashTimer <= 0) {
-      flashTimer = 0.05 + Math.random() * (0.6 - excitement * 0.5);
+      flashTimer = 0.06 + Math.random() * (0.6 - excitement * 0.48);
       const i = Math.floor(Math.random() * flashCount);
-      flashPos[i * 3 + 1] = flashSeeds[(i * 7919) % flashSeeds.length].baseY + 1.6 + Math.random() * 0.3;
-      flashGeo.attributes.position.needsUpdate = true;
-      flashMat.opacity = 1;
+      flashMat.opacity = 0.95;
       flashes.geometry.setDrawRange(i, 1);
+    } else if (flashMat.opacity > 0.01) {
+      flashMat.opacity *= Math.exp(-12 * dt);
     } else {
-      flashMat.opacity *= 0.82;
+      flashMat.opacity = 0;
     }
     shaftMat.opacity = 0.025 + Math.sin(time * 0.7) * 0.006 + excitement * 0.01;
   };
@@ -2016,8 +2032,8 @@ export function buildArenaEnvironment(
           }
         } else if (h.kind === 'crusher') {
           const cy = h.crusherY ?? 1;
-          const vib = h.warning ? (Math.random() - 0.5) * 0.04 : 0;
-          entry.movingPart.position.set(vib, 0.04 + cy * 3.85, vib);
+          const vib = h.warning ? Math.sin(nowSec * 52 + h.phase) * 0.024 : 0;
+          entry.movingPart.position.set(vib, 0.04 + cy * 3.85, vib * 0.7);
           if (entry.ringMat) {
             if (h.active) {
               entry.ringMat.color.setHex(activeDangerHex);
@@ -2037,11 +2053,11 @@ export function buildArenaEnvironment(
             entry.emissiveMat.emissiveIntensity = h.active ? 2.1 : h.warning ? 1.2 + flashPulse * 0.8 : 0.35;
           }
         } else if (h.kind === 'pit') {
-          // Trap doors slide apart when the pit opens
+          // Trap doors slide apart smoothly when the pit opens
           const open = h.active ? 1 : h.warning ? 0.15 + flashPulse * 0.12 : 0;
           const doors = entry.movingPart;
-          const cur = doors.userData.open ?? 0;
-          const next = cur + (open - cur) * Math.min(1, dt * 7);
+          const cur = (doors.userData.open as number | undefined) ?? 0;
+          const next = THREE.MathUtils.damp(cur, open, 9, dt);
           doors.userData.open = next;
           doors.children[0].position.z = -next * h.radius * 1.05;
           doors.children[1].position.z = next * h.radius * 1.05;
@@ -2054,8 +2070,9 @@ export function buildArenaEnvironment(
           const boltMat = (entry.movingPart as THREE.Mesh).material as THREE.MeshBasicMaterial;
           if (h.active) {
             boltMat.opacity = 0.95;
-            entry.movingPart.scale.set(0.8 + Math.random() * 0.8, 1, 0.8 + Math.random() * 0.8);
-            entry.movingPart.rotation.y = Math.random() * Math.PI;
+            const pulse = 1.05 + Math.sin(nowSec * 48) * 0.35;
+            entry.movingPart.scale.set(pulse, 1, pulse);
+            entry.movingPart.rotation.y = (nowSec * 19) % (Math.PI * 2);
           } else {
             boltMat.opacity *= Math.exp(-dt * 14);
           }
@@ -2100,7 +2117,7 @@ export function buildArenaEnvironment(
           }
         } else if (h.kind === 'spinner_blade') {
           const targetY = h.active ? 0.14 : h.warning ? -0.14 : -0.44;
-          entry.movingPart.position.y += (targetY - entry.movingPart.position.y) * Math.min(1, dt * 10);
+          entry.movingPart.position.y = THREE.MathUtils.damp(entry.movingPart.position.y, targetY, 12, dt);
           entry.movingPart.rotation.y = h.sweepAngle ?? 0;
           if (entry.ringMat) {
             if (h.active) {
@@ -2124,8 +2141,6 @@ export function buildArenaEnvironment(
     syncCrowd: syncCrowdWithAtmosphere,
     dispose: () => {
       disposeCrowdTextures();
-      floorRough.dispose();
-      floorNormal.dispose();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
     },

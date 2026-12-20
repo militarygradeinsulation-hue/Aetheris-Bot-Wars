@@ -93,7 +93,7 @@ export const BotFusion3DStage: React.FC<BotFusion3DStageProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.22;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
 
     const width = container.clientWidth || 720;
     const height = container.clientHeight || 300;
@@ -379,6 +379,9 @@ export const BotFusion3DStage: React.FC<BotFusion3DStageProps> = ({
       if (wireframeRef.current) {
         setAllWireframes(true);
       }
+      if (!isSoftwareGl) {
+        renderer.compile(scene, camera);
+      }
     };
 
     rebuildBotsRef.current = rebuildAllBots;
@@ -408,6 +411,8 @@ export const BotFusion3DStage: React.FC<BotFusion3DStageProps> = ({
       renderer.setSize(w, h);
     };
     window.addEventListener('resize', handleResize);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    ro?.observe(container);
 
     const clock = new THREE.Clock();
     let frameId = 0;
@@ -644,6 +649,7 @@ export const BotFusion3DStage: React.FC<BotFusion3DStageProps> = ({
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
+      ro?.disconnect();
       window.removeEventListener('resize', handleResize);
       orbit.dispose();
       rigA?.dispose();

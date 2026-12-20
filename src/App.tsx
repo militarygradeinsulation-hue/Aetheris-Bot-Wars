@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Gamepad2,
@@ -117,6 +117,7 @@ import {
   type BotConfig,
   type ClanChatMessage,
   type ClanInfo,
+  type CombatEvent,
   type CombatTeamInfo,
   type ControlSchemeId,
   DEFAULT_SKILLS,
@@ -417,6 +418,87 @@ const GAUNTLET_ARENA_ORDER: ArenaId[] = [
   'colosseum',
 ];
 
+interface ActiveCombatOverlayProps {
+  initialSnapshot: ArenaSnapshot;
+  subscribeSnapshot: (cb: (snap: ArenaSnapshot) => void) => () => void;
+  showTouchControlsWhenActive: boolean;
+  inputRef: MutableRefObject<PlayerInputState>;
+  playerId: string;
+  adminSeat: 1 | 2 | null;
+  cameraPreset: CameraViewPreset;
+  cameraSensitivity: number;
+  colorBlindMode: 'none' | 'blue_orange' | 'cyan_yellow';
+  showDamageNumbers: boolean;
+  momentumTrajectory: boolean;
+  onToggleDamageNumbers: () => void;
+  muted: boolean;
+  commentaryMuted: boolean;
+  controlScheme: ControlSchemeId;
+  deviceLayoutMode: DeviceLayoutMode;
+  isMultiplayer: boolean;
+  matchResult: MatchResultSummary | null;
+  campaignLevelId: string | null;
+  onCycleCamera: () => void;
+  onSelectCamera: (preset: CameraViewPreset) => void;
+  onChangeCameraSensitivity: (sens: number) => void;
+  onToggleMute: () => void;
+  onToggleCommentary: () => void;
+  onOpenAudioSettings: () => void;
+  onSelectControlScheme: (scheme: ControlSchemeId) => void;
+  onSelectDeviceLayoutMode: (mode: DeviceLayoutMode) => void;
+  onExitArena: () => void;
+  onGoToGarageUpgrades: () => void;
+  onNextCampaignLevel: (nextLevelId: string) => void;
+  onRematch: () => void;
+  onWeaponTrigger: (slotIdx: number, pressed: boolean) => void;
+  onRepairTrigger: (pressed: boolean) => void;
+  onBoostTrigger: (pressed: boolean) => void;
+  onDriftTrigger: (pressed: boolean) => void;
+  showKeyboardHint: boolean;
+}
+
+const ActiveCombatOverlay = memo(function ActiveCombatOverlay({
+  initialSnapshot,
+  subscribeSnapshot,
+  showTouchControlsWhenActive,
+  inputRef,
+  playerId,
+  ...hudProps
+}: ActiveCombatOverlayProps) {
+  const [liveSnapshot, setLiveSnapshot] = useState<ArenaSnapshot>(initialSnapshot);
+
+  useEffect(() => {
+    setLiveSnapshot(initialSnapshot);
+  }, [initialSnapshot]);
+
+  useEffect(() => {
+    return subscribeSnapshot(setLiveSnapshot);
+  }, [subscribeSnapshot]);
+
+  const playerCombatBot = liveSnapshot.bots.find((b) => b.id === playerId);
+
+  return (
+    <>
+      <CombatHud
+        snapshot={liveSnapshot}
+        playerId={playerId}
+        {...hudProps}
+      />
+      {showTouchControlsWhenActive && liveSnapshot.phase !== 'finished' && playerCombatBot && (
+        <TouchControls
+          inputRef={inputRef}
+          energy={playerCombatBot.energy}
+          maxEnergy={playerCombatBot.maxEnergy}
+          boostCooldown={playerCombatBot.boostCooldown}
+          weapons={getBotWeapons(playerCombatBot.config)}
+          weaponCooldowns={playerCombatBot.weaponCooldowns ?? [playerCombatBot.weaponCooldown]}
+          overdriveTimer={playerCombatBot.overdriveTimer}
+        />
+      )}
+    </>
+  );
+});
+
 export default function App() {
   const isOnline = useOnlineStatus();
   const [authUser] = useState<User | null>(null);
@@ -533,6 +615,18 @@ export default function App() {
   // Active Match State
   const snapshotRef = useRef<ArenaSnapshot | null>(null);
   const [hudSnapshot, setHudSnapshot] = useState<ArenaSnapshot | null>(null);
+  const physicsAccumRef = useRef(0);
+  const pendingHudEventsRef = useRef<CombatEvent[]>([]);
+  const hudListenersRef = useRef(new Set<(snap: ArenaSnapshot) => void>());
+  const subscribeHudSnapshot = useCallback((cb: (snap: ArenaSnapshot) => void) => {
+    hudListenersRef.current.add(cb);
+    return () => {
+      hudListenersRef.current.delete(cb);
+    };
+  }, []);
+  const notifyHudSnapshot = useCallback((snap: ArenaSnapshot) => {
+    hudListenersRef.current.forEach((cb) => cb(snap));
+  }, []);
   const [isMultiplayerMatch, setIsMultiplayerMatch] = useState(false);
   const [isClanWarMatch, setIsClanWarMatch] = useState(false);
   const [lastLocalMode, setLastLocalMode] = useState<LocalLaunchMode | 'campaign'>('gauntlet');
@@ -1022,6 +1116,8 @@ export default function App() {
               pvpResultRef.current = null;
               matchRewardAppliedRef.current = false;
               lastCountdownCeilRef.current = 3;
+              physicsAccumRef.current = 0;
+              pendingHudEventsRef.current = [];
               setLauncherOpen(false);
               setAdminModalOpen(false);
               setLobbyRoom(null);
@@ -1037,9 +1133,22 @@ export default function App() {
                 profile.botConfig,
                 rivalBot?.config,
               );
+              snapshotRef.current = msg.snapshot;
+              setHudSnapshot({ ...msg.snapshot });
+            } else {
+              const prevSnap = snapshotRef.current;
+              const phaseOrWaveChanged =
+                !prevSnap ||
+                prevSnap.phase !== msg.snapshot.phase ||
+                prevSnap.survivalWave !== msg.snapshot.survivalWave ||
+                msg.snapshot.phase === 'finished';
+              snapshotRef.current = msg.snapshot;
+              const cloned = { ...msg.snapshot };
+              notifyHudSnapshot(cloned);
+              if (phaseOrWaveChanged) {
+                setHudSnapshot(cloned);
+              }
             }
-            snapshotRef.current = msg.snapshot;
-            setHudSnapshot({ ...msg.snapshot });
           } else if (msg.type === 'clan:chat_message' && msg.clanId && msg.message) {
             setClans((prev) =>
               prev.map((c) =>
@@ -1666,6 +1775,8 @@ export default function App() {
         rules: arenaRules,
       });
       lastMatchTimerCeilRef.current = Math.ceil(snap.timeRemaining);
+      physicsAccumRef.current = 0;
+      pendingHudEventsRef.current = [];
       snapshotRef.current = snap;
       setHudSnapshot({ ...snap });
       setLauncherOpen(false);
@@ -1741,6 +1852,8 @@ export default function App() {
         rules: arenaRules,
       });
       lastMatchTimerCeilRef.current = Math.ceil(snap.timeRemaining);
+      physicsAccumRef.current = 0;
+      pendingHudEventsRef.current = [];
       snapshotRef.current = snap;
       setHudSnapshot({ ...snap });
       setLauncherOpen(false);
@@ -1759,49 +1872,93 @@ export default function App() {
     [profile],
   );
 
-  // Step local physics inside the Three.js frame loop when offline/solo
+  // Step local physics inside the Three.js frame loop using a fixed 60Hz timestep accumulator
   const stepLocalPhysics = useCallback(
     (dt: number) => {
-      if (isMultiplayerMatch || !snapshotRef.current) return;
-      const prevCeil = Math.ceil(snapshotRef.current.countdown);
+      const snap = snapshotRef.current;
+      if (isMultiplayerMatch || !snap) return;
+
+      const FIXED_DT = 1 / 60;
+      const MAX_SUBSTEPS = 3;
+      physicsAccumRef.current = Math.min(
+        physicsAccumRef.current + Math.min(dt, 0.05),
+        FIXED_DT * MAX_SUBSTEPS,
+      );
+      if (physicsAccumRef.current < FIXED_DT) return;
+
+      const prevPhase = snap.phase;
+      const prevWave = snap.survivalWave;
       const difficulty =
         lastLocalMode === 'gauntlet'
           ? Math.min(1.15, 0.72 + profile.gauntletStage * 0.05)
           : 0.85;
-      stepArenaPhysics(
-        snapshotRef.current,
-        { [profile.id]: inputRef.current },
-        dt,
-        difficulty,
-      );
+      const frameEvents: CombatEvent[] = [];
+      let substeps = 0;
 
-      const nextCeil = Math.ceil(snapshotRef.current.countdown);
-      if (snapshotRef.current.phase === 'countdown' && nextCeil !== prevCeil && nextCeil > 0) {
-        soundEngine.playCountdown(false);
-      } else if (lastCountdownCeilRef.current > 0 && snapshotRef.current.phase === 'active') {
-        lastCountdownCeilRef.current = 0;
-        soundEngine.playCountdown(true);
-      }
+      while (physicsAccumRef.current >= FIXED_DT && substeps < MAX_SUBSTEPS) {
+        physicsAccumRef.current -= FIXED_DT;
+        substeps += 1;
 
-      if (
-        snapshotRef.current.mode !== 'practice' &&
-        snapshotRef.current.mode !== 'survival' &&
-        snapshotRef.current.phase === 'active'
-      ) {
-        const remCeil = Math.ceil(snapshotRef.current.timeRemaining);
-        if (remCeil !== lastMatchTimerCeilRef.current) {
-          lastMatchTimerCeilRef.current = remCeil;
-          if (remCeil <= 5 && remCeil >= 1) {
-            soundEngine.playCountdown(false);
+        const prevCeil = Math.ceil(snap.countdown);
+        const stepEvents = stepArenaPhysics(
+          snap,
+          { [profile.id]: inputRef.current },
+          FIXED_DT,
+          difficulty,
+        );
+
+        if (stepEvents.length > 0) {
+          for (let i = 0; i < stepEvents.length; i += 1) {
+            frameEvents.push(stepEvents[i]);
+            pendingHudEventsRef.current.push(stepEvents[i]);
           }
+          if (pendingHudEventsRef.current.length > 16) {
+            pendingHudEventsRef.current.splice(0, pendingHudEventsRef.current.length - 16);
+          }
+        }
+
+        const nextCeil = Math.ceil(snap.countdown);
+        if (snap.phase === 'countdown' && nextCeil !== prevCeil && nextCeil > 0) {
+          soundEngine.playCountdown(false);
+        } else if (lastCountdownCeilRef.current > 0 && snap.phase === 'active') {
+          lastCountdownCeilRef.current = 0;
+          soundEngine.playCountdown(true);
+        }
+
+        if (snap.mode !== 'practice' && snap.mode !== 'survival' && snap.phase === 'active') {
+          const remCeil = Math.ceil(snap.timeRemaining);
+          if (remCeil !== lastMatchTimerCeilRef.current) {
+            lastMatchTimerCeilRef.current = remCeil;
+            if (remCeil <= 5 && remCeil >= 1) {
+              soundEngine.playCountdown(false);
+            }
+          }
+        }
+
+        if (snap.phase === 'finished') {
+          physicsAccumRef.current = 0;
+          break;
         }
       }
 
-      if (snapshotRef.current.tick % 4 === 0 || snapshotRef.current.phase === 'finished') {
-        setHudSnapshot({ ...snapshotRef.current });
+      // Preserve all substep events for BattleArenaCanvas within this frame
+      snap.events = frameEvents;
+
+      const stateTransitioned =
+        snap.phase !== prevPhase || snap.survivalWave !== prevWave || snap.phase === 'finished';
+      if (snap.tick % 4 === 0 || stateTransitioned) {
+        const hudSnap: ArenaSnapshot = {
+          ...snap,
+          events: pendingHudEventsRef.current.length > 0 ? [...pendingHudEventsRef.current] : snap.events,
+        };
+        pendingHudEventsRef.current = [];
+        notifyHudSnapshot(hudSnap);
+        if (stateTransitioned) {
+          setHudSnapshot(hudSnap);
+        }
       }
     },
-    [isMultiplayerMatch, lastLocalMode, profile.gauntletStage, profile.id],
+    [isMultiplayerMatch, lastLocalMode, notifyHudSnapshot, profile.gauntletStage, profile.id],
   );
 
   const handleFindOnlineMatch = (mode: 'duel_1v1' | 'brawl_4bot', roomId?: string) => {
@@ -1848,6 +2005,8 @@ export default function App() {
       wsRef.current.send(JSON.stringify({ type: 'match:leave' }));
     }
     activeRoomIdRef.current = null;
+    physicsAccumRef.current = 0;
+    pendingHudEventsRef.current = [];
     snapshotRef.current = null;
     setHudSnapshot(null);
     setAdminSeat(null);
@@ -2226,9 +2385,8 @@ export default function App() {
     return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   }, []);
 
-  const showTouchControls =
+  const showTouchControlsWhenActive =
     sceneMode === 'combat' &&
-    hudSnapshot?.phase !== 'finished' &&
     (activeDeviceMode === 'mobile' ||
       activeDeviceMode === 'tablet' ||
       (activeDeviceMode !== 'desktop' &&
@@ -2238,14 +2396,12 @@ export default function App() {
   const showDesktopCombatTile =
     activeDeviceMode === 'desktop' ||
     activeDeviceMode === 'tablet' ||
-    (activeDeviceMode === 'auto' && !showTouchControls);
+    (activeDeviceMode === 'auto' && !showTouchControlsWhenActive);
 
   const isCompactMobile =
     activeDeviceMode === 'mobile' || (activeDeviceMode === 'auto' && viewportWidth < 768);
   const onlineNowCount = onlinePilots.filter((p) => p.isOnline).length;
   const coinsBalance = profile.coins ?? profile.scrap ?? 0;
-
-  const playerCombatBot = hudSnapshot?.bots.find((b) => b.id === activeCombatPlayerId);
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#0D1014]">
@@ -2367,7 +2523,7 @@ export default function App() {
                 onClick={() => setHubTab('online')}
                 className="flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 font-bold text-emerald-200 hover:bg-emerald-500/25 transition whitespace-nowrap shrink-0"
               >
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 <span>Online ({onlineNowCount})</span>
               </button>
               <button
@@ -2701,7 +2857,7 @@ export default function App() {
         <div
           role="dialog"
           aria-label="Admin Login & 2-Player Seat Selector"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/88 p-4"
         >
           <div className="w-full max-w-md rounded-3xl border border-slate-700 bg-[#12161C] p-6 shadow-2xl">
             <div className="flex items-center justify-between">
@@ -2790,10 +2946,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Combat HUD */}
+      {/* Combat HUD + Touch Controls isolated in memoized ActiveCombatOverlay */}
       {sceneMode === 'combat' && hudSnapshot && (
-        <CombatHud
-          snapshot={hudSnapshot}
+        <ActiveCombatOverlay
+          initialSnapshot={hudSnapshot}
+          subscribeSnapshot={subscribeHudSnapshot}
+          showTouchControlsWhenActive={showTouchControlsWhenActive}
+          inputRef={inputRef}
           playerId={activeCombatPlayerId}
           adminSeat={adminSeat}
           cameraPreset={cameraPreset}
@@ -2868,19 +3027,6 @@ export default function App() {
             inputRef.current.drift = pressed;
           }}
           showKeyboardHint={showDesktopCombatTile}
-        />
-      )}
-
-      {/* Mobile Touch Virtual Joystick & Action Buttons */}
-      {showTouchControls && playerCombatBot && (
-        <TouchControls
-          inputRef={inputRef}
-          energy={playerCombatBot.energy}
-          maxEnergy={playerCombatBot.maxEnergy}
-          boostCooldown={playerCombatBot.boostCooldown}
-          weapons={getBotWeapons(playerCombatBot.config)}
-          weaponCooldowns={playerCombatBot.weaponCooldowns ?? [playerCombatBot.weaponCooldown]}
-          overdriveTimer={playerCombatBot.overdriveTimer}
         />
       )}
 

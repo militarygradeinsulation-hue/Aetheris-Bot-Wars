@@ -41,7 +41,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
   if (authLoading) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#090D14]/95 backdrop-blur-md p-4">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#090D14]/96 p-4">
         <div className="w-full max-w-md rounded-3xl border border-slate-700/80 bg-[#12161F] p-8 text-center shadow-2xl">
           <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-amber-500 border-t-transparent" />
           <h2 className="mt-4 font-display text-lg font-extrabold text-white">
@@ -128,7 +128,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     <div
       role="dialog"
       aria-label="Aetheris Bot Wars Pilot Login"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#090D14]/92 backdrop-blur-lg p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#090D14]/96 p-3 sm:p-6 overflow-y-auto"
     >
       <div className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-[#121722] p-5 sm:p-7 shadow-[0_24px_80px_rgba(0,0,0,0.85)] my-auto">
         {/* Brand Header */}

@@ -112,7 +112,7 @@ export const SettingsHubModal: React.FC<SettingsHubModalProps> = ({
     <div
       role="dialog"
       aria-label="Mobile & Pilot Settings"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-md p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/88 p-0 sm:p-4"
     >
       <div className="flex max-h-[92dvh] w-full max-w-xl flex-col rounded-t-3xl sm:rounded-3xl border border-slate-700 bg-[#121720] shadow-2xl overflow-hidden">
         {/* Clean Header */}

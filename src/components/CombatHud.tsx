@@ -179,10 +179,10 @@ function ArenaMiniRadar({
 
   const twoSecAlertClass =
     colorBlindMode === 'blue_orange'
-      ? 'border-orange-400 bg-orange-500/45 animate-ping'
+      ? 'border-orange-400 bg-orange-500/35'
       : colorBlindMode === 'cyan_yellow'
-        ? 'border-yellow-300 bg-yellow-400/45 animate-ping'
-        : 'border-red-500 bg-red-500/45 animate-ping';
+        ? 'border-yellow-300 bg-yellow-400/35'
+        : 'border-red-500 bg-red-500/35';
 
   const earlyWarnClass =
     colorBlindMode === 'blue_orange'
@@ -294,7 +294,7 @@ function ArenaMiniRadar({
             <span
               key={p.id}
               style={{ left: `${toPct(p.x)}%`, top: `${toPct(p.z)}%` }}
-              className="-translate-x-1/2 -translate-y-1/2 absolute h-2 w-2 rounded-sm bg-emerald-400 animate-pulse"
+              className="-translate-x-1/2 -translate-y-1/2 absolute h-2 w-2 rounded-sm bg-emerald-400 ring-2 ring-emerald-400/30"
             />
           ))}
 

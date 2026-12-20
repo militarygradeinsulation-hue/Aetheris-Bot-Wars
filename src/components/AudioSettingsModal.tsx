@@ -89,7 +89,7 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 pointer-events-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/88 p-4 pointer-events-auto">
       <div className="w-full max-w-lg rounded-2xl border border-amber-400/35 bg-[#0A0E17]/95 shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-gradient-to-r from-amber-500/15 via-sky-500/10 to-transparent">

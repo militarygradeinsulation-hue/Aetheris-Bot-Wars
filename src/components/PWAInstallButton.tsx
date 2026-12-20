@@ -45,7 +45,7 @@ export const PWAInstallButton: React.FC<{
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/86 p-4">
             <div className="w-full max-w-md rounded-3xl border border-sky-500/40 bg-[#141A24] p-5 sm:p-6 shadow-2xl">
               <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2.5">

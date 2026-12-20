@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
@@ -73,19 +72,14 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   const renderPass = new RenderPass(scene, camera);
   composer.addPass(renderPass);
 
-  const gtao = new GTAOPass(scene, camera, size.x, size.y);
+  const aoW = Math.max(1, Math.floor(size.x * 0.65));
+  const aoH = Math.max(1, Math.floor(size.y * 0.65));
+  const gtao = new GTAOPass(scene, camera, aoW, aoH);
   gtao.output = GTAOPass.OUTPUT.Default;
   gtao.blendIntensity = 0.85;
-  gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 12 });
-  gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+  gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 6 });
+  gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 1, samples: 6 });
   composer.addPass(gtao);
-
-  // Depth of field removed: every bot, wall and the far side of the glass stays sharp
-
-  // Bloom only picks up genuinely bright pixels: emissives, sparks, lights
-  // Bloom stays off: no glow halos around lights or bright metal
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.0, 0.35, 0.98);
-  bloom.enabled = false;
 
   const output = new OutputPass();
   composer.addPass(output);
@@ -97,20 +91,23 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   composer.addPass(smaa);
 
   let quality: PostFxQuality = 'high';
-  let baseBloom = 0.16;
+  let aoFlag = true;
 
   const apply = (ao: boolean) => {
+    aoFlag = ao;
     const on = quality !== 'off';
-    gtao.enabled = on && quality === 'high' && ao;
+    const wantGtao = on && quality === 'high' && ao;
+    gtao.enabled = wantGtao;
     lens.enabled = on;
-    smaa.enabled = on;
+    // Skip redundant 3-pass SMAA when running low quality or high pixel density
+    smaa.enabled = on && quality === 'high' && renderer.getPixelRatio() <= 1.25;
   };
   apply(true);
 
   let t = 0;
   return {
     render: (dt: number) => {
-      if (quality === 'off') {
+      if (quality === 'off' || (!gtao.enabled && !lens.enabled && !smaa.enabled)) {
         renderer.render(scene, camera);
         return;
       }
@@ -121,14 +118,15 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
     setSize: (w: number, h: number) => {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);
-      gtao.setSize(w, h);
+      gtao.setSize(Math.max(1, Math.floor(w * 0.65)), Math.max(1, Math.floor(h * 0.65)));
+      apply(aoFlag);
     },
     setQuality: (q: PostFxQuality, ao: boolean) => {
       quality = q;
       apply(ao);
     },
-    setBloomBoost: (extra: number) => {
-      bloom.strength = baseBloom + extra;
+    setBloomBoost: () => {
+      // no-op: bloom disabled for visual clarity and performance
     },
     setFocus: () => {
       // no-op: depth of field is disabled for clarity
@@ -136,8 +134,6 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
     dispose: () => {
       composer.dispose();
       gtao.dispose();
-      bloom.dispose();
-      baseBloom = 0;
     },
   };
 }

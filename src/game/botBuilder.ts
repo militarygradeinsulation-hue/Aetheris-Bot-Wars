@@ -1967,19 +1967,58 @@ export function buildBotRig(
   };
 }
 
+interface SmoothedRigPose {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  flipAngle: number;
+}
+
 export function syncBotRigToState(
   rig: BuiltBotRig,
   state: BotPhysicsState,
   dt: number,
   isPlayer = false,
 ) {
-  rig.root.position.set(state.x, 0, state.z);
+  let smooth = rig.root.userData._smoothPose as SmoothedRigPose | undefined;
+  const distSq = smooth
+    ? (state.x - smooth.x) * (state.x - smooth.x) + (state.z - smooth.z) * (state.z - smooth.z)
+    : Infinity;
+  if (!smooth || distSq > 16 || dt <= 0) {
+    smooth = {
+      x: state.x,
+      y: state.y,
+      z: state.z,
+      yaw: state.yaw,
+      pitch: state.pitch,
+      roll: state.roll,
+      flipAngle: state.flipAngle ?? 0,
+    };
+    rig.root.userData._smoothPose = smooth;
+  } else {
+    const rate = 42;
+    smooth.x = THREE.MathUtils.damp(smooth.x, state.x, rate, dt);
+    smooth.y = THREE.MathUtils.damp(smooth.y, state.y, rate, dt);
+    smooth.z = THREE.MathUtils.damp(smooth.z, state.z, rate, dt);
+    let yawDiff = state.yaw - smooth.yaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    smooth.yaw += yawDiff * (1 - Math.exp(-rate * dt));
+    smooth.pitch = THREE.MathUtils.damp(smooth.pitch, state.pitch, rate, dt);
+    smooth.roll = THREE.MathUtils.damp(smooth.roll, state.roll, rate, dt);
+    smooth.flipAngle = THREE.MathUtils.damp(smooth.flipAngle, state.flipAngle ?? 0, rate, dt);
+  }
+
+  rig.root.position.set(smooth.x, 0, smooth.z);
   rig.root.scale.setScalar(state.scale || 1.0);
   const nowT = performance.now() * 0.001;
-  const flipA = state.flipAngle ?? 0;
+  const flipA = smooth.flipAngle;
   rig.bodyPivot.position.y =
-    state.y +
-    (rig.isHover && !state.isDead && !state.flipped ? 0.1 + Math.sin(nowT * 4.2 + state.x) * 0.025 : 0) +
+    smooth.y +
+    (rig.isHover && !state.isDead && !state.flipped ? 0.1 + Math.sin(nowT * 4.2 + smooth.x) * 0.025 : 0) +
     0.66 * (1 - Math.cos(flipA)) * 0.5;
   const fullBodySpinOffset =
     !state.isDead &&
@@ -1987,7 +2026,7 @@ export function syncBotRigToState(
     state.weaponSpin > 0.04
       ? state.weaponAngle * 1.15
       : 0;
-  rig.bodyPivot.rotation.set(state.pitch, state.yaw + fullBodySpinOffset, state.roll + flipA, 'YXZ');
+  rig.bodyPivot.rotation.set(smooth.pitch, smooth.yaw + fullBodySpinOffset, smooth.roll + flipA, 'YXZ');
 
   // Lost parts are gone from the hull (they are lying on the floor as debris)
   const comp = state.components;
@@ -2084,11 +2123,13 @@ export function syncBotRigToState(
         jaw.rotation.y = (idx === 0 ? -1 : 1) * spin * 0.55;
       });
     } else if (entry.weaponId === 'flame' || entry.weaponId === 'cryo_jet') {
-      for (const jet of entry.flameJets) {
+      for (let ji = 0; ji < entry.flameJets.length; ji++) {
+        const jet = entry.flameJets[ji];
         jet.visible = active && !state.isDead;
         if (jet.visible) {
-          const flicker = 0.85 + Math.random() * 0.35;
-          jet.scale.set(flicker, flicker, 0.88 + Math.random() * 0.28);
+          const flicker = 0.96 + Math.sin(nowT * 42 + slotIdx * 2.1 + ji) * 0.14;
+          const lengthFlicker = 0.98 + Math.cos(nowT * 36 + slotIdx) * 0.14;
+          jet.scale.set(flicker, flicker, lengthFlicker);
         }
       }
     } else if (entry.weaponId === 'tesla') {
@@ -2134,11 +2175,25 @@ export function syncBotRigToState(
       if ((state.freezeTimer ?? 0) > 0) {
         mat.color.setHex(0x7dd3fc).multiplyScalar(tint);
       } else {
-        mat.color.set((mat.userData.baseColor as string | undefined) ?? state.config.primaryColor).multiplyScalar(tint);
+        const baseStr = (mat.userData.baseColor as string | undefined) ?? state.config.primaryColor;
+        let parsed = mat.userData.parsedBaseColor as THREE.Color | undefined;
+        if (!parsed || mat.userData.parsedBaseColorStr !== baseStr) {
+          parsed = new THREE.Color(baseStr);
+          mat.userData.parsedBaseColor = parsed;
+          mat.userData.parsedBaseColorStr = baseStr;
+        }
+        mat.color.copy(parsed).multiplyScalar(tint);
       }
       mat.roughness = Math.min(0.85, 0.25 + (1 - ratio) * 0.5);
     }
   });
+
+  let visorParsed = rig.visorMat.userData.parsedAccent as THREE.Color | undefined;
+  if (!visorParsed || rig.visorMat.userData.parsedAccentStr !== state.config.accentColor) {
+    visorParsed = new THREE.Color(state.config.accentColor);
+    rig.visorMat.userData.parsedAccent = visorParsed;
+    rig.visorMat.userData.parsedAccentStr = state.config.accentColor;
+  }
 
   if (state.isDead) {
     rig.visorMat.emissiveIntensity = 0.1;
@@ -2153,7 +2208,7 @@ export function syncBotRigToState(
     rig.visorMat.emissive.setHex(0xf97316);
   } else {
     rig.visorMat.emissiveIntensity = isPlayer ? 1.8 : 1.3;
-    rig.visorMat.color.set(state.config.accentColor);
-    rig.visorMat.emissive.set(state.config.accentColor);
+    rig.visorMat.color.copy(visorParsed);
+    rig.visorMat.emissive.copy(visorParsed);
   }
 }

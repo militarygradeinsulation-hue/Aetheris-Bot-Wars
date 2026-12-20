@@ -11,8 +11,8 @@ import { createProceduralTextures, type ProceduralTexturePack } from './material
  * Renders real 3D portraits of bot configs with one shared offscreen renderer.
  * Results are cached as data URLs keyed by the config, so lists stay cheap.
  */
-const W = 320;
-const H = 240;
+const W = 240;
+const H = 180;
 const cache = new Map<string, string>();
 const listeners = new Map<string, Set<(url: string) => void>>();
 export type ThumbFocus = 'full' | 'weapon' | 'chassis' | 'wheels';
@@ -20,6 +20,15 @@ const queue: Array<{ key: string; config: BotConfig; focus: ThumbFocus; arena?: 
 let studioEnv: THREE.Texture | null = null;
 let floorDisc: THREE.Object3D | null = null;
 let busy = false;
+let paused = false;
+
+export function setThumbnailsPaused(nextPaused: boolean) {
+  if (paused === nextPaused) return;
+  paused = nextPaused;
+  if (!paused) {
+    pump();
+  }
+}
 
 let renderer: THREE.WebGLRenderer | null = null;
 let scene: THREE.Scene | null = null;
@@ -82,12 +91,11 @@ function init(): boolean {
 function renderArenaShot(arenaId: ArenaId) {
   if (!renderer || !scene || !camera) return;
   const spec = ARENA_CATALOG[arenaId] ?? ARENA_CATALOG.foundry;
-  const tex = createProceduralTextures(4, arenaId);
-  const built = buildArenaEnvironment(arenaId, tex, false);
+  const tex = createProceduralTextures(2, arenaId);
+  const built = buildArenaEnvironment(arenaId, tex, false, { skipCrowd: true });
   const snap = createInitialSnapshot('duel_1v1', arenaId, [], 180);
   built.syncDynamicProps(snap.props, 0);
   built.syncHazards(snap.hazards, 0.016);
-  built.syncCrowd(1.5, 0.6);
   const env = buildArenaEnvMap(renderer, spec.accentHex, spec.skyHex);
   const prevBg = scene.background;
   const prevFog = scene.fog;
@@ -126,23 +134,28 @@ function dropIfUnwanted(key: string) {
 }
 
 function pump() {
-  if (busy) return;
+  if (busy || paused) return;
   // Newest requests first: what's on screen now beats what scrolled away
   let job = queue.pop();
   while (job && !listeners.has(job.key)) job = queue.pop();
   if (!job) return;
   busy = true;
   const run = () => {
+    if (paused) {
+      queue.push(job!);
+      busy = false;
+      return;
+    }
     try {
       if (!init() || !renderer || !scene || !camera || !textures) throw new Error('no gl');
       if (job.arena) {
         renderArenaShot(job.arena);
-        const url = renderer.domElement.toDataURL('image/jpeg', 0.86);
+        const url = renderer.domElement.toDataURL('image/webp', 0.84);
         cache.set(job.key, url);
         listeners.get(job.key)?.forEach((fn) => fn(url));
         listeners.delete(job.key);
         busy = false;
-        window.setTimeout(pump, 16);
+        if (!paused) window.setTimeout(pump, 20);
         return;
       }
       const rig = buildBotRig(job.config, textures.armorWeave, textures.contactShadow, false, textures.metalBrushBump);
@@ -198,7 +211,7 @@ function pump() {
         camera.lookAt(0, 0.35, 0);
       }
       renderer.render(scene, camera);
-      const url = renderer.domElement.toDataURL('image/png');
+      const url = renderer.domElement.toDataURL('image/webp', 0.86);
       scene.remove(rig.root);
       rig.dispose();
       cache.set(job.key, url);
@@ -211,7 +224,7 @@ function pump() {
     }
     busy = false;
     // Yield between renders so the UI stays responsive
-    window.setTimeout(pump, 16);
+    if (!paused) window.setTimeout(pump, 20);
   };
   const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void })
     .requestIdleCallback;

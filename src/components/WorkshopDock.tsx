@@ -721,7 +721,7 @@ export const WorkshopDock: React.FC<WorkshopDockProps> = ({
       aria-label="Unified Bot Customizer & Arena Controls"
       className={unifiedAsideClass}
     >
-      <div className="pointer-events-auto flex h-full min-h-0 flex-col rounded-2xl border border-slate-700/85 bg-[#12161C]/95 p-3 sm:p-4 shadow-2xl backdrop-blur-md">
+      <div className="pointer-events-auto flex h-full min-h-0 flex-col rounded-2xl border border-slate-700/85 bg-[#12161C]/97 p-3 sm:p-4 shadow-2xl">
         {/* Row 1: Garage Bays + Traditional Mode + Save Build + Hide + Enter Arena */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 pb-2">
           {savedLoadouts && onSelectLoadoutSlot ? (

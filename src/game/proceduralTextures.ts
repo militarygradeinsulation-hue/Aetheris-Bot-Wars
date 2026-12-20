@@ -36,6 +36,18 @@ function cached(key: string, make: () => THREE.Texture) {
   return t;
 }
 
+const loader = new THREE.TextureLoader();
+
+/** Load and cache an external image texture (e.g. arena brand murals) so it is never re-fetched or leaked. */
+export function loadCachedImageTexture(url: string, maxAnisotropy = 4, srgb = true): THREE.Texture {
+  return cached(`img_${url}_${srgb ? 'srgb' : 'lin'}`, () => {
+    const tex = loader.load(url);
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.anisotropy = maxAnisotropy;
+    return tex;
+  });
+}
+
 /** Weathered plank crate face with grain, nail heads and scuffs. */
 export function woodCrateTexture() {
   return cached('wood', () => {
@@ -201,6 +213,16 @@ export function grimeRoughnessTexture() {
   });
 }
 
+export function grimeRoughnessTextureTiled(rx: number, ry: number) {
+  return cached(`grime_${rx}_${ry}`, () => {
+    const base = grimeRoughnessTexture();
+    const cloned = base.clone();
+    cloned.repeat.set(rx, ry);
+    cloned.needsUpdate = true;
+    return cloned;
+  });
+}
+
 /** Brushed steel with fine directional streaks. */
 export function brushedMetalTexture(tint = '#9aa3ad') {
   return cached(`brushed_${tint}`, () => {
@@ -251,8 +273,7 @@ export function tireTreadTexture() {
 /** Transparent overlay of a used arena floor: tire skids, scorch rings, gouges and oil stains. */
 export function arenaWearTexture(seed = 3) {
   return cached(`wear_${seed}`, () => {
-    const [c, g] = makeCanvas(2048, 2048);
-    g.scale(2, 2);
+    const [c, g] = makeCanvas(1024, 1024);
     const r = rng(seed * 977 + 13);
     g.clearRect(0, 0, 1024, 1024);
     // Tire skid arcs
@@ -397,8 +418,7 @@ function bolt(g: CanvasRenderingContext2D, x: number, y: number, r: number) {
 export function steelDeckNormalTexture() {
   return cached('deck_n', () => {
     const S = 512;
-    const [c, g] = makeCanvas(S * 2, S * 2);
-    g.scale(2, 2);
+    const [c, g] = makeCanvas(S, S);
     const r = rng(91);
     g.fillStyle = '#808080';
     g.fillRect(0, 0, S, S);
@@ -463,7 +483,17 @@ export function steelDeckNormalTexture() {
       g.fillStyle = grad;
       g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
     }
-    return heightToNormal(c, 5.5);
+    return heightToNormal(c, 4.5);
+  });
+}
+
+export function steelDeckNormalTextureTiled(rx: number, ry: number) {
+  return cached(`deck_n_${rx}_${ry}`, () => {
+    const base = steelDeckNormalTexture();
+    const cloned = base.clone();
+    cloned.repeat.set(rx, ry);
+    cloned.needsUpdate = true;
+    return cloned;
   });
 }
 
@@ -471,8 +501,7 @@ export function steelDeckNormalTexture() {
 export function armorPanelNormalTexture() {
   return cached('armor_n', () => {
     const S = 512;
-    const [c, g] = makeCanvas(S * 2, S * 2);
-    g.scale(2, 2);
+    const [c, g] = makeCanvas(S, S);
     const r = rng(57);
     g.fillStyle = '#808080';
     g.fillRect(0, 0, S, S);
@@ -527,11 +556,11 @@ export function armorPanelNormalTexture() {
 export function concreteNormalTexture() {
   return cached('concrete_n', () => {
     const S = 256;
-    const [c, g] = makeCanvas(S * 2, S * 2);
+    const [c, g] = makeCanvas(S, S);
     const r = rng(29);
     g.fillStyle = '#808080';
-    g.fillRect(0, 0, S * 2, S * 2);
-    const img = g.getImageData(0, 0, S * 2, S * 2);
+    g.fillRect(0, 0, S, S);
+    const img = g.getImageData(0, 0, S, S);
     for (let i = 0; i < img.data.length; i += 4) {
       const n = (r() - 0.5) * 40;
       img.data[i] += n;
@@ -539,14 +568,13 @@ export function concreteNormalTexture() {
       img.data[i + 2] += n;
     }
     g.putImageData(img, 0, 0);
-    g.scale(2, 2);
-    for (let k = 0; k < 220; k++) {
+    for (let k = 0; k < 160; k++) {
       g.fillStyle = `rgba(30,30,30,${0.4 + r() * 0.5})`;
       g.beginPath();
-      g.arc(r() * S, r() * S, 0.8 + r() * 2.2, 0, Math.PI * 2);
+      g.arc(r() * S, r() * S, 0.8 + r() * 2.0, 0, Math.PI * 2);
       g.fill();
     }
-    return heightToNormal(c, 3.6);
+    return heightToNormal(c, 3.2);
   });
 }
 
@@ -554,8 +582,7 @@ export function concreteNormalTexture() {
 export function woodNormalTexture() {
   return cached('wood_n', () => {
     const S = 256;
-    const [c, g] = makeCanvas(S * 2, S * 2);
-    g.scale(2, 2);
+    const [c, g] = makeCanvas(S, S);
     const r = rng(11);
     g.fillStyle = '#808080';
     g.fillRect(0, 0, S, S);

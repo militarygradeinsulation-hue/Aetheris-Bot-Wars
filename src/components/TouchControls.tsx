@@ -209,7 +209,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
         {drivePadMode === 'dpad' ? (
           <div
-            className="grid grid-cols-3 grid-rows-3 gap-1.5 rounded-3xl border border-slate-700/75 bg-[#0B0F15]/65 p-2 backdrop-blur-sm shadow-2xl"
+            className="grid grid-cols-3 grid-rows-3 gap-1.5 rounded-3xl border border-slate-700/75 bg-[#0B0F15]/82 p-2 shadow-2xl"
             aria-label="Directional drive controls"
           >
             <div />

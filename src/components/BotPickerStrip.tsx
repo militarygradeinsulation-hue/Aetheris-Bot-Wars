@@ -26,9 +26,15 @@ const RING: Record<NonNullable<Props['accent']>, string> = {
 /** Horizontal, scrollable row of bot cards with real 3D thumbnails. */
 export const BotPickerStrip: React.FC<Props> = ({ entries, selectedId, onSelect, accent = 'amber', label = 'Choose a bot' }) => {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const didMountRef = useRef(false);
   useEffect(() => {
     const el = rowRef.current?.querySelector<HTMLElement>(`[data-bot="${CSS.escape(selectedId)}"]`);
-    el?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      return;
+    }
+    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   }, [selectedId]);
   return (
     <div

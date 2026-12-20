@@ -28,6 +28,8 @@ import { EffectsManager } from './particlesAndDebris';
 import { CombatOverlay } from './combatOverlay';
 import { createPostFx, type PostFx } from './postFx';
 import { buildArenaEnvMap } from './arenaEnvironment';
+import { setThumbnailsPaused } from './botThumbnails';
+import { loadCachedImageTexture } from './proceduralTextures';
 import { soundEngine } from './soundEngine';
 import { voiceCommentator } from './voiceCommentator';
 
@@ -91,7 +93,19 @@ function dimAdditiveGlow(root: THREE.Object3D) {
   });
 }
 
-export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
+const _botCfgKeyCache = new WeakMap<BotConfig, string>();
+function getBotConfigKey(cfg: BotConfig): string {
+  const cached = _botCfgKeyCache.get(cfg);
+  if (cached) return cached;
+  const botWeapons = getBotWeapons(cfg);
+  const botStyles = getBotChassisStyles(cfg);
+  const placementKey = JSON.stringify(cfg.weaponPlacements ?? []);
+  const key = `${cfg.name}_${botStyles.join('+')}_${cfg.armor}_${botWeapons.join('+')}_${placementKey}_${cfg.wheelLayout}_${cfg.drive}_${cfg.primaryColor}_${cfg.accentColor}_${cfg.finishStyle || 'standard'}_${cfg.accessory || 'none'}_${cfg.underglowColor || 'none'}_${cfg.pattern || 'solid'}_${cfg.raceNumber ?? ''}`;
+  _botCfgKeyCache.set(cfg, key);
+  return key;
+}
+
+export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = React.memo(({
   mode,
   arenaId,
   batteryMode,
@@ -208,15 +222,27 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
       if (batteryRef.current === 'eco') {
         renderer.setPixelRatio(1);
       } else if (batteryRef.current === 'balanced') {
-        renderer.setPixelRatio(Math.min(dpr, 1.75));
+        renderer.setPixelRatio(Math.min(dpr, 1.35));
       } else {
-        renderer.setPixelRatio(Math.min(dpr, 2));
+        renderer.setPixelRatio(Math.min(dpr, 1.75));
       }
     };
     applyBatteryPixelRatio();
     updateBatteryRef.current = () => {
       applyBatteryPixelRatio();
       applyExposure();
+      const wantShadow = isSoftwareGl
+        ? 512
+        : batteryRef.current === 'eco'
+          ? 1024
+          : batteryRef.current === 'balanced'
+            ? 1536
+            : 2048;
+      if (keyLight.shadow.mapSize.width !== wantShadow) {
+        keyLight.shadow.mapSize.set(wantShadow, wantShadow);
+        keyLight.shadow.map?.dispose();
+        keyLight.shadow.map = null;
+      }
       const sz = renderer.getSize(new THREE.Vector2());
       postFx?.setSize(sz.x, sz.y);
     };
@@ -268,8 +294,15 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
     const keyLight = new THREE.DirectionalLight(0xfff3db, 2.6);
     keyLight.position.set(16, 26, 14);
     keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.width = isSoftwareGl ? 512 : 4096;
-    keyLight.shadow.mapSize.height = isSoftwareGl ? 512 : 4096;
+    const initShadowSize = isSoftwareGl
+      ? 512
+      : batteryRef.current === 'eco'
+        ? 1024
+        : batteryRef.current === 'balanced'
+          ? 1536
+          : 2048;
+    keyLight.shadow.mapSize.width = initShadowSize;
+    keyLight.shadow.mapSize.height = initShadowSize;
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 75;
     const d = 22;
@@ -279,23 +312,20 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
     keyLight.shadow.camera.bottom = -d;
     keyLight.shadow.bias = -0.0004;
     keyLight.shadow.normalBias = 0.02;
-    keyLight.shadow.radius = 2.5;
+    keyLight.shadow.radius = 2.0;
     scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight(0x60a5fa, 1.15);
     rimLight.position.set(-16, 12, -18);
     scene.add(rimLight);
 
-    // Overhead Arena Studio Softbox Light Bars for crisp reflections on shiny metals
+    // Single wide Overhead Arena Studio Softbox Bar for crisp metallic highlights with half the LTC shader cost
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      const softboxA = new THREE.RectAreaLight(0xffffff, 1.5, 18, 2.6);
-      softboxA.position.set(0, 14, -7);
-      softboxA.lookAt(0, 0, 0);
-      const softboxB = new THREE.RectAreaLight(0xffedd5, 1.3, 18, 2.6);
-      softboxB.position.set(0, 14, 7);
-      softboxB.lookAt(0, 0, 0);
-      scene.add(softboxA, softboxB);
+      const softboxMain = new THREE.RectAreaLight(0xfff7ed, 1.85, 20, 4.5);
+      softboxMain.position.set(0, 14, 0);
+      softboxMain.lookAt(0, 0, 0);
+      scene.add(softboxMain);
     }
 
     // Dynamic impact flash light (no shadow cast)
@@ -332,7 +362,6 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
     // Workshop framing: shift the render right so the bot sits in the open space beside the left vertical tile
     let viewShift = 0;
     let viewShiftTarget = 0;
-    let viewShiftProbe = 0;
     const applyViewShift = () => {
       const w = renderer.domElement.clientWidth || window.innerWidth;
       const h = renderer.domElement.clientHeight || window.innerHeight;
@@ -347,11 +376,10 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
     pedRingGeo.rotateX(Math.PI / 2);
     const pedBrandGeo = new THREE.PlaneGeometry(2.65, 0.74);
     pedBrandGeo.rotateX(-Math.PI / 2);
-    const pedBrandTex = new THREE.TextureLoader().load(
+    const pedBrandTex = loadCachedImageTexture(
       '/assets/aistudio/WhatsApp_Image_2026-11-16_at_3.53.53_PM_9a533155.jpeg',
+      maxAnisotropy,
     );
-    pedBrandTex.colorSpace = THREE.SRGBColorSpace;
-    pedBrandTex.anisotropy = maxAnisotropy;
     const pedBrandMat = new THREE.MeshStandardMaterial({
       map: pedBrandTex,
       emissive: 0xffffff,
@@ -427,10 +455,25 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
         shield: workshopBotRig.shieldBubble?.position.clone(),
       };
       scene.add(workshopBotRig.root);
+      if (!isSoftwareGl) {
+        renderer.compile(scene, camera);
+      }
+    };
+
+    const computeWorkshopViewShiftTarget = () => {
+      const w = renderer.domElement.clientWidth || window.innerWidth;
+      if (modeRef.current !== 'workshop' || workshopCameraAngleRef.current === 'arena_3d' || w < 640) {
+        viewShiftTarget = 0;
+      } else if (w >= 1024) {
+        viewShiftTarget = 0;
+      } else {
+        viewShiftTarget = -Math.min(w * 0.24, 210);
+      }
     };
 
     let arenaEnv: THREE.Texture | null = null;
     const rebuildArena = () => {
+      setThumbnailsPaused(modeRef.current === 'combat');
       const aSpec = ARENA_CATALOG[arenaIdRef.current];
       scene.background = new THREE.Color(aSpec.skyHex);
       // Light haze only: rivals on the far side of the arena stay crisp
@@ -468,6 +511,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
       prevMode = modeRef.current;
       turntableGroup.visible = isWorkshop;
       orbit.enabled = isWorkshop;
+      computeWorkshopViewShiftTarget();
       if (isWorkshop) {
         soundEngine.stopLoops();
         // Populate signature arena hazards & destructible props for 3D Arena Preview in Workshop
@@ -499,6 +543,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
         workshopPreviewHazards = [];
         _curLook.set(0, 0.5, 0);
         smoothFollowYaw = null;
+        camYawVel = 0;
         lastProcessedEventId = 0;
         camera.position.set(0, 12, 18);
         camera.lookAt(0, 0.5, 0);
@@ -511,6 +556,9 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
       });
       combatBotRigs.clear();
       overlay.clearDynamic();
+      if (!isSoftwareGl) {
+        renderer.compile(scene, camera);
+      }
     };
 
     rebuildArenaRef.current = rebuildArena;
@@ -518,10 +566,6 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
 
     rebuildArena();
     rebuildWorkshopBot();
-
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
 
     const handleResize = () => {
       if (!container) return;
@@ -532,7 +576,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       postFx?.setSize(w, h);
-      viewShiftProbe = 0;
+      computeWorkshopViewShiftTarget();
       applyViewShift();
     };
     window.addEventListener('resize', handleResize);
@@ -552,6 +596,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
     let smoothFollowYaw: number | null = null;
     let camYawVel = 0;
     const _tmpFocus = new THREE.Vector3();
+    const _seenIds = new Set<string>();
     let camFrameMix = 0;
     let camSpeedSmooth = 0;
     _curLook.set(0, 0.5, 0);
@@ -935,26 +980,17 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
           arenaBuilt?.syncHazards(workshopPreviewHazards, dt, colorBlindRef.current);
         }
         postFx?.setFocus(camera.position.distanceTo(orbit.target));
-        if (--viewShiftProbe <= 0) {
-          viewShiftProbe = 20;
-          const dock = document.getElementById('workshop-dock');
-          const dockRightEl = document.getElementById('workshop-dock-right');
-          const w = renderer.domElement.clientWidth || window.innerWidth;
-          if (workshopCameraAngleRef.current === 'arena_3d') {
-            viewShiftTarget = 0;
-          } else if (dock && dockRightEl && w >= 1024) {
-            // Dual left & right customization panels: keep 3D bot centered in the middle!
-            viewShiftTarget = 0;
-          } else if (dock && w >= 640) {
-            const rect = dock.getBoundingClientRect();
-            const dockRight = rect.width > 240 ? rect.right : 0;
-            viewShiftTarget = -Math.min(w * 0.24, dockRight * 0.46);
-          } else {
-            viewShiftTarget = 0;
-          }
-        }
+        const wantShiftTarget =
+          workshopCameraAngleRef.current === 'arena_3d'
+            ? 0
+            : (renderer.domElement.clientWidth || window.innerWidth) >= 1024
+              ? 0
+              : (renderer.domElement.clientWidth || window.innerWidth) >= 640
+                ? -Math.min((renderer.domElement.clientWidth || window.innerWidth) * 0.24, 210)
+                : 0;
+        viewShiftTarget = wantShiftTarget;
         if (Math.abs(viewShiftTarget - viewShift) > 0.5) {
-          viewShift += (viewShiftTarget - viewShift) * Math.min(1, dt * 6);
+          viewShift = THREE.MathUtils.damp(viewShift, viewShiftTarget, 8, dt);
           applyViewShift();
         }
         if (blackoutLevel > 0) {
@@ -1147,11 +1183,13 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
               });
             } else if (wType === 'flame' || wType === 'cryo_jet') {
               const showFlame = Math.sin(elapsed * 2.5) > -0.25;
-              for (const jet of entry.flameJets) {
+              for (let ji = 0; ji < entry.flameJets.length; ji++) {
+                const jet = entry.flameJets[ji];
                 jet.visible = showFlame;
                 if (showFlame) {
-                  const f = 0.85 + Math.random() * 0.3;
-                  jet.scale.set(f, f, 0.9 + Math.random() * 0.25);
+                  const f = 0.96 + Math.sin(elapsed * 38 + ji) * 0.14;
+                  const lz = 0.98 + Math.cos(elapsed * 32 + ji) * 0.14;
+                  jet.scale.set(f, f, lz);
                 }
               }
             } else if (wType === 'flipper') {
@@ -1202,16 +1240,14 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
           arenaBuilt?.syncHazards(snap.hazards, dt, colorBlindRef.current);
 
           // Sync bots
-          const seenIds = new Set<string>();
+          _seenIds.clear();
           let playerBot = snap.bots[0];
           for (const b of snap.bots) {
-            seenIds.add(b.id);
+            _seenIds.add(b.id);
             if (b.id === playerIdRef.current) playerBot = b;
 
             const botWeapons = getBotWeapons(b.config);
-            const botStyles = getBotChassisStyles(b.config);
-            const placementKey = JSON.stringify(b.config.weaponPlacements ?? []);
-            const cfgKey = `${b.config.name}_${botStyles.join('+')}_${b.config.armor}_${botWeapons.join('+')}_${placementKey}_${b.config.wheelLayout}_${b.config.drive}_${b.config.primaryColor}_${b.config.accentColor}_${b.config.finishStyle || 'standard'}_${b.config.accessory || 'none'}_${b.config.underglowColor || 'none'}_${b.config.pattern || 'solid'}_${b.config.raceNumber ?? ''}`;
+            const cfgKey = getBotConfigKey(b.config);
             let entry = combatBotRigs.get(b.id);
             if (!entry || entry.configKey !== cfgKey) {
               if (entry) {
@@ -1338,7 +1374,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
 
           // Remove any rigs no longer in snapshot
           combatBotRigs.forEach((entry, id) => {
-            if (!seenIds.has(id)) {
+            if (!_seenIds.has(id)) {
               scene.remove(entry.rig.root);
               entry.rig.dispose();
               combatBotRigs.delete(id);
@@ -1472,7 +1508,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
                 // Critically damped spring: fast to settle, no overshoot
                 const omega = 3.2 + sens * 2.4;
                 const accel = omega * omega * angleDiff - 2 * omega * camYawVel;
-                camYawVel += accel * dt;
+                camYawVel = THREE.MathUtils.clamp(camYawVel + accel * dt, -10, 10);
                 smoothFollowYaw += camYawVel * dt;
               }
               // Frame the nearest live rival when they are close
@@ -1515,8 +1551,8 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
             _camGoal.z = THREE.MathUtils.clamp(_camGoal.z, -maxCamBound, maxCamBound);
 
             const isChase = !isFirstPerson && !isPilotBooth && preset !== 'tactical' && preset !== 'spectator' && preset !== 'cinematic';
-            const posDamp = isFirstPerson ? 14 * sens : isPilotBooth ? 3.8 * sens : isChase ? 5.5 + 3 * sens : 2.6 * sens;
-            const lookDamp = isFirstPerson ? 18 * sens : isPilotBooth ? 5.2 * sens : isChase ? 9 + 4 * sens : 3.8 * sens;
+            const posDamp = isFirstPerson ? 14 * sens : isPilotBooth ? 4.2 * sens : isChase ? 6.2 + 3 * sens : 3.0 * sens;
+            const lookDamp = isFirstPerson ? 18 * sens : isPilotBooth ? 5.8 * sens : isChase ? 9.5 + 4 * sens : 4.2 * sens;
 
             camera.position.x = THREE.MathUtils.damp(camera.position.x, _camGoal.x, posDamp, dt);
             camera.position.y = THREE.MathUtils.damp(camera.position.y, _camGoal.y, posDamp, dt);
@@ -1526,10 +1562,10 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
             _curLook.y = THREE.MathUtils.damp(_curLook.y, _lookGoal.y, lookDamp, dt);
             _curLook.z = THREE.MathUtils.damp(_curLook.z, _lookGoal.z, lookDamp, dt);
 
-            if (screenShake > 0.01) {
-              camera.position.x += (Math.random() - 0.5) * screenShake;
-              camera.position.y += (Math.random() - 0.5) * screenShake * 0.7;
-              screenShake *= Math.exp(-8 * dt);
+            if (screenShake > 0.008) {
+              camera.position.x += Math.sin(elapsed * 64) * screenShake * 0.45;
+              camera.position.y += Math.cos(elapsed * 52) * screenShake * 0.32;
+              screenShake *= Math.exp(-9 * dt);
             }
 
             camera.lookAt(_curLook);
@@ -1562,6 +1598,7 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
 
     return () => {
       disposed = true;
+      setThumbnailsPaused(false);
       soundEngine.stopLoops();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
@@ -1581,7 +1618,6 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
       pedGeo.dispose();
       pedRingGeo.dispose();
       pedBrandGeo.dispose();
-      pedBrandTex.dispose();
       pedBrandMat.dispose();
       pedMat.dispose();
       pedRingMat.dispose();
@@ -1611,4 +1647,4 @@ export const BattleArenaCanvas: React.FC<BattleArenaCanvasProps> = ({
       <div ref={mountRef} className="w-full h-full" />
     </div>
   );
-};
+});
