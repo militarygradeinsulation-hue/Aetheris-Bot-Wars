@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { loadWorkshopEnv } from '../game/scans';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   computeBotStats,
@@ -111,8 +112,13 @@ export const BotFusion3DStage: React.FC<BotFusion3DStageProps> = ({
     camera.position.set(0, 3.1, 7.6);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    let envTexture: THREE.Texture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTexture;
+    loadWorkshopEnv(renderer, (env) => {
+      if (scene.environment !== envTexture) return env.dispose();
+      envTexture.dispose();
+      scene.environment = envTexture = env;
+    });
     pmremGenerator.dispose();
 
     const orbit = new OrbitControls(camera, renderer.domElement);

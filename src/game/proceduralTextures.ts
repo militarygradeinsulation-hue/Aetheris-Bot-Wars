@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { weather } from './scans';
 
 /** Small seeded RNG so textures look the same every load. */
 function rng(seed: number) {
@@ -155,7 +156,7 @@ export function concreteTexture(base = '#8b8f94') {
       g.fillStyle = grad;
       g.fillRect(x - 10, 0, 20 + r() * 20, 256);
     }
-    return finish(c);
+    return weather(finish(c), 'concrete', 0.9);
   });
 }
 
@@ -209,7 +210,7 @@ export function grimeRoughnessTexture() {
       g.lineTo(x + (r() - 0.5) * 60, y + (r() - 0.5) * 20);
       g.stroke();
     }
-    return finish(c, false);
+    return weather(finish(c, false), 'steel', 0.75);
   });
 }
 
@@ -241,7 +242,7 @@ export function brushedMetalTexture(tint = '#9aa3ad') {
       g.arc(r() * 256, r() * 256, 3 + r() * 14, 0, Math.PI * 2);
       g.fill();
     }
-    return finish(c);
+    return weather(finish(c), 'steel', 0.6);
   });
 }
 

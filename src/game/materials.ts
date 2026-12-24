@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { weather } from './scans';
 import { armorPanelNormalTexture, grimeRoughnessTexture } from './proceduralTextures';
 import type { PatternId } from '../shared/types';
 import type { ArenaId, ArmorId, FinishStyleId } from '../shared/types';
@@ -159,6 +160,7 @@ export function createProceduralTextures(
   arenaFloor.wrapT = THREE.RepeatWrapping;
   arenaFloor.repeat.set(9, 9);
   arenaFloor.anisotropy = maxAnisotropy;
+  weather(arenaFloor, 'steel', arenaId === 'cryo' ? 0.35 : 0.85);
 
   // 2. Armor Plate / Carbon Weave Texture
   const [armorCanvas, aCtx] = makeCanvas(512);
