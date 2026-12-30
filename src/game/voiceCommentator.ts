@@ -63,6 +63,8 @@ class VoiceCommentatorEngine {
   private listeners = new Set<CommentaryListener>();
   private audioCache = new Map<string, string>();
   private currentAudioEl: HTMLAudioElement | null = null;
+  private speechSynthBusy = false;
+  private serverTtsDisabled = false;
   private inFlightTts = false;
   private matchEnded = false;
   private queuedCallout: PendingCallout | null = null;
@@ -92,6 +94,14 @@ class VoiceCommentatorEngine {
         // Ignore
       }
       this.currentAudioEl = null;
+    }
+    this.speechSynthBusy = false;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -139,7 +149,11 @@ class VoiceCommentatorEngine {
   }
 
   private isBusy(): boolean {
-    return this.inFlightTts || Boolean(this.currentAudioEl && !this.currentAudioEl.paused);
+    return (
+      this.inFlightTts ||
+      this.speechSynthBusy ||
+      Boolean(this.currentAudioEl && !this.currentAudioEl.paused)
+    );
   }
 
   private pickNonRepeating(pool: PhraseCandidate[]): PhraseCandidate {
@@ -219,6 +233,65 @@ class VoiceCommentatorEngine {
     }
   }
 
+  private speakWithBrowserSpeech(rexText: string, kiraText: string) {
+    if (
+      this.isSilenced() ||
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      this.scheduleDrainQueue(240);
+      return;
+    }
+
+    const segments: Array<{ text: string; pitch: number; rate: number }> = [];
+    if (rexText.trim()) {
+      segments.push({ text: rexText.trim(), pitch: 0.94, rate: 1.05 });
+    }
+    if (kiraText.trim()) {
+      segments.push({ text: kiraText.trim(), pitch: 1.12, rate: 1.06 });
+    }
+    if (segments.length === 0) {
+      this.scheduleDrainQueue(240);
+      return;
+    }
+
+    try {
+      const synth = window.speechSynthesis;
+      const voices = synth.getVoices?.() ?? [];
+      const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+      const rexVoice = enVoices[0] ?? voices[0] ?? null;
+      const kiraVoice = enVoices[1] ?? enVoices[0] ?? voices[0] ?? null;
+
+      this.speechSynthBusy = true;
+      let idx = 0;
+
+      const speakNext = () => {
+        if (this.isSilenced() || !this.speechSynthBusy || idx >= segments.length) {
+          this.speechSynthBusy = false;
+          this.scheduleDrainQueue(240);
+          return;
+        }
+        const seg = segments[idx++];
+        const utt = new SpeechSynthesisUtterance(seg.text);
+        utt.volume = Math.max(0, Math.min(1, this.volume));
+        utt.pitch = seg.pitch;
+        utt.rate = seg.rate;
+        if (seg.pitch < 1 && rexVoice) utt.voice = rexVoice;
+        else if (seg.pitch >= 1 && kiraVoice) utt.voice = kiraVoice;
+
+        utt.onend = () => speakNext();
+        utt.onerror = () => speakNext();
+        synth.speak(utt);
+      };
+
+      speakNext();
+    } catch {
+      this.speechSynthBusy = false;
+      this.scheduleDrainQueue(240);
+    }
+  }
+
   private async synthesizeAndPlay(rexText: string, kiraText: string) {
     if (this.isSilenced() || typeof window === 'undefined') return;
 
@@ -229,39 +302,51 @@ class VoiceCommentatorEngine {
       return;
     }
 
-    if (!navigator.onLine) {
+    if (!navigator.onLine || this.serverTtsDisabled) {
+      this.speakWithBrowserSpeech(rexText, kiraText);
       return;
     }
 
     this.inFlightTts = true;
+    let played = false;
     try {
       const res = await fetch('/api/tts/dialogue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rexText, kiraText }),
       });
-      if (!res.ok) {
-        return;
-      }
-      const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
-      if (data?.audioBase64) {
-        const mime = data.mimeType || 'audio/wav';
-        const dataUri = `data:${mime};base64,${data.audioBase64}`;
-        if (this.audioCache.size >= 120) {
-          const firstKey = this.audioCache.keys().next().value;
-          if (firstKey) this.audioCache.delete(firstKey);
-        }
-        this.audioCache.set(cacheKey, dataUri);
-        if (!this.isSilenced()) {
-          this.playDataUri(dataUri);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          audioBase64?: string;
+          mimeType?: string;
+          fallback?: string;
+        };
+        if (data?.audioBase64) {
+          const mime = data.mimeType || 'audio/wav';
+          const dataUri = `data:${mime};base64,${data.audioBase64}`;
+          if (this.audioCache.size >= 120) {
+            const firstKey = this.audioCache.keys().next().value;
+            if (firstKey) this.audioCache.delete(firstKey);
+          }
+          this.audioCache.set(cacheKey, dataUri);
+          if (!this.isSilenced()) {
+            this.playDataUri(dataUri);
+            played = true;
+          }
+        } else if (data?.fallback === 'browser_speech') {
+          this.serverTtsDisabled = true;
         }
       }
     } catch {
-      // Never fall back to robotic OS speechSynthesis
+      // Fall back cleanly to browser speech synthesis with zero billing required
     } finally {
       this.inFlightTts = false;
-      if (!this.currentAudioEl) {
-        this.scheduleDrainQueue(200);
+      if (!played && !this.currentAudioEl && !this.speechSynthBusy) {
+        if (!this.isSilenced()) {
+          this.speakWithBrowserSpeech(rexText, kiraText);
+        } else {
+          this.scheduleDrainQueue(200);
+        }
       }
     }
   }

@@ -45,7 +45,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
 
-  // 1. Lyria Music State
+  // 1. Arena Anthem Synth State
   const [musicTitle, setMusicTitle] = useState(`${botName} Arena Anthem`);
   const [musicPrompt, setMusicPrompt] = useState(
     'Aggressive industrial metal battle theme at 145 BPM with heavy distorted guitars, double-kick drums, metallic anvil hits, and high-voltage synth bass.',
@@ -60,9 +60,9 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
     title: string;
   } | null>(null);
 
-  // 2. Image Generation & Editing State (gemini-nano-banana-2.1)
+  // 2. Image Generation & Editing State (Built-in Studio Renderer)
   const [imagePrompt, setImagePrompt] = useState(
-    `Photorealistic studio render of heavyweight combat robot "${botName}" with brushed titanium wedge armor, glowing molten orange hazards, and flying sparks on a steel BattleBox floor.`,
+    `Studio render of heavyweight combat robot "${botName}" with brushed titanium wedge armor, glowing molten orange hazards, and flying sparks on a steel BattleBox floor.`,
   );
   const [imageAspectRatio, setImageAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3' | '3:4'>('16:9');
   const [imageSize, setImageSize] = useState<'1K' | '2K' | '4K'>('1K');
@@ -77,7 +77,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
   } | null>(null);
   const editFileInputRef = useRef<HTMLInputElement>(null);
 
-  // 3. Video Animation State (gemini-omni-1.2-flash)
+  // 3. Video Animation State (Built-in Canvas Reel Recorder)
   const [videoPrompt, setVideoPrompt] = useState(
     'Dynamic slow-motion combat camera orbit as the robot spins its weapon at full RPM, showering hot orange sparks across the steel arena floor.',
   );
@@ -93,7 +93,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
   } | null>(null);
   const videoFileInputRef = useRef<HTMLInputElement>(null);
 
-  // 4. Google Search Grounding State (gemini-4-hydrogen)
+  // 4. Combat Intel Search State
   const [searchQuery, setSearchQuery] = useState(
     'What is the optimal weapon tip speed and AR500 vs Grade 5 Titanium armor thickness used in heavyweight 250lb BattleBots?',
   );
@@ -104,7 +104,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
     sources: Array<{ uri: string; title: string }>;
   } | null>(null);
 
-  // 5. Google Maps Grounding State (gemini-4-hydrogen)
+  // 5. Robotics & Fabrication Scouting State
   const [mapsQuery, setMapsQuery] = useState(
     'Find robotics makerspaces, metal fabrication machine shops, and STEM combat robotics venues in California',
   );
@@ -167,10 +167,145 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
         onRefreshHistory?.();
       }
     } catch {
-      setMusicError('Network error while contacting Lyria music engine.');
+      setMusicError('Network error while synthesizing arena soundtrack.');
     } finally {
       setMusicLoading(false);
     }
+  };
+
+  const renderStudioConceptPng = async (): Promise<string> => {
+    const scale = imageSize === '4K' ? 1.5 : imageSize === '2K' ? 1.25 : 1;
+    const baseDims: Record<typeof imageAspectRatio, [number, number]> = {
+      '16:9': [960, 540],
+      '1:1': [720, 720],
+      '9:16': [540, 960],
+      '4:3': [800, 600],
+      '3:4': [600, 800],
+    };
+    const [bw, bh] = baseDims[imageAspectRatio];
+    const w = Math.round(bw * scale);
+    const h = Math.round(bh * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    const bg = ctx.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, '#090d14');
+    bg.addColorStop(0.55, '#131d2b');
+    bg.addColorStop(1, '#1e130c');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    if (editSourceBase64) {
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const pad = 28 * scale;
+          const maxW = w - pad * 2;
+          const maxH = h - pad * 2;
+          const ratio = Math.min(maxW / img.width, maxH / img.height);
+          const dw = img.width * ratio;
+          const dh = img.height * ratio;
+          ctx.save();
+          ctx.globalAlpha = 0.9;
+          ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+          ctx.restore();
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = editSourceBase64;
+      });
+    } else {
+      // Blueprint grid
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.lineWidth = Math.max(1, scale);
+      const step = 36 * scale;
+      for (let x = 0; x < w; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = 0; y < h; y += step) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+
+      // Arena floor radial glow
+      const cx = w / 2;
+      const cy = h / 2;
+      const rad = Math.min(w, h) * 0.34;
+      const glow = ctx.createRadialGradient(cx, cy, 10, cx, cy, rad * 1.4);
+      glow.addColorStop(0, 'rgba(245, 158, 11, 0.28)');
+      glow.addColorStop(0.6, 'rgba(56, 189, 248, 0.12)');
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+
+      // Stylized armored bot silhouette
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5 * scale;
+      ctx.setLineDash([12 * scale, 7 * scale]);
+      ctx.beginPath();
+      ctx.arc(0, 0, rad * 0.78, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 4 * scale;
+      ctx.beginPath();
+      ctx.moveTo(0, -rad * 0.56);
+      ctx.lineTo(rad * 0.68, rad * 0.18);
+      ctx.lineTo(rad * 0.44, rad * 0.48);
+      ctx.lineTo(-rad * 0.44, rad * 0.48);
+      ctx.lineTo(-rad * 0.68, rad * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Core reactor & sparks
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(0, 0, rad * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < 18; i++) {
+        const ang = (i / 18) * Math.PI * 2 + 0.3;
+        const r1 = rad * (0.55 + (i % 3) * 0.15);
+        const r2 = r1 + (18 + (i % 4) * 9) * scale;
+        ctx.strokeStyle = i % 2 === 0 ? '#fbbf24' : '#fb923c';
+        ctx.lineWidth = 2 * scale;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Studio border & HUD banner
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+    ctx.lineWidth = 2.5 * scale;
+    ctx.strokeRect(18 * scale, 18 * scale, w - 36 * scale, h - 36 * scale);
+
+    ctx.fillStyle = 'rgba(9, 13, 20, 0.78)';
+    ctx.fillRect(20 * scale, h - 68 * scale, w - 40 * scale, 48 * scale);
+
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = `bold ${Math.round(18 * scale)}px monospace`;
+    ctx.fillText(`${botName.toUpperCase()} // STUDIO SPEC`, 34 * scale, 48 * scale);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = `${Math.round(13 * scale)}px sans-serif`;
+    ctx.fillText(imagePrompt.trim().slice(0, 88), 34 * scale, h - 38 * scale);
+
+    return canvas.toDataURL('image/png');
   };
 
   const handleGenerateImage = async () => {
@@ -178,31 +313,29 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
     setImageLoading(true);
     setImageError(null);
     try {
-      const res = await fetch('/api/ai/image', {
-        method: 'POST',
-        headers: buildHeaders(),
-        body: JSON.stringify({
-          prompt: imagePrompt,
-          aspectRatio: imageAspectRatio,
-          imageSize,
-          baseImageBase64: editSourceBase64 || undefined,
-          baseImageMimeType: editSourceMime,
-          useSearch: imageUseSearch,
-          title: `${botName} Concept Art`,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setImageError(data.error || 'Image generation failed.');
-      } else {
-        setImageResult({
-          imageUrl: data.imageUrl,
-          text: data.text || '',
+      const pngDataUrl = await renderStudioConceptPng();
+      try {
+        await fetch('/api/ai/image', {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            prompt: imagePrompt,
+            aspectRatio: imageAspectRatio,
+            imageSize,
+            useSearch: imageUseSearch,
+            title: `${botName} Concept Art`,
+          }),
         });
         onRefreshHistory?.();
+      } catch {
+        // Offline / local render still succeeds
       }
+      setImageResult({
+        imageUrl: pngDataUrl,
+        text: `${editSourceBase64 ? 'Restyled composite' : 'Studio concept'} rendered locally (${imageAspectRatio}, ${imageSize}) with zero billing.`,
+      });
     } catch {
-      setImageError('Network error while generating image.');
+      setImageError('Could not render studio concept image in browser.');
     } finally {
       setImageLoading(false);
     }
@@ -213,30 +346,144 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
     setVideoLoading(true);
     setVideoError(null);
     try {
-      const res = await fetch('/api/ai/video', {
-        method: 'POST',
-        headers: buildHeaders(),
-        body: JSON.stringify({
-          prompt: videoPrompt,
-          imageBase64: videoSourceBase64,
-          imageMimeType: videoSourceMime,
-          aspectRatio: videoAspectRatio,
-          duration: videoDuration,
-          title: `${botName} Combat Highlight`,
-        }),
+      if (typeof MediaRecorder === 'undefined') {
+        setVideoError('Video recording is not supported in this browser.');
+        return;
+      }
+
+      const [w, h] = videoAspectRatio === '9:16' ? [540, 960] : [960, 540];
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        setVideoError('Could not initialize video canvas.');
+        return;
+      }
+
+      const sourceImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Invalid source image'));
+        img.src = videoSourceBase64;
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setVideoError(data.error || 'Video animation failed.');
-      } else {
-        setVideoResult({
-          videoDataUrl: data.videoDataUrl,
-          mimeType: data.mimeType || 'video/mp4',
+
+      const stream = canvas.captureStream(24);
+      const preferredMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const totalMs = videoDuration === '10s' ? 4800 : 3200;
+      const sparks = Array.from({ length: 24 }, (_, idx) => ({
+        angle: (idx / 24) * Math.PI * 2,
+        speed: 0.8 + (idx % 5) * 0.35,
+        offset: (idx * 0.17) % 1,
+      }));
+
+      const recordedUrl = await new Promise<string>((resolve, reject) => {
+        recorder.onstop = () => {
+          const blob = new Blob(chunks, { type: preferredMime || 'video/webm' });
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') resolve(reader.result);
+            else reject(new Error('Failed to encode highlight clip'));
+          };
+          reader.onerror = () => reject(new Error('Failed to read recorded clip'));
+          reader.readAsDataURL(blob);
+        };
+        recorder.onerror = () => reject(new Error('Video recorder error'));
+
+        recorder.start();
+        const startTs = performance.now();
+
+        const drawFrame = (now: number) => {
+          const elapsed = now - startTs;
+          const p = Math.min(1, elapsed / totalMs);
+
+          ctx.fillStyle = '#070a10';
+          ctx.fillRect(0, 0, w, h);
+
+          // Ken Burns zoom + smooth camera pan
+          const baseScale = Math.max(w / sourceImg.width, h / sourceImg.height);
+          const zoom = baseScale * (1.03 + 0.14 * Math.sin(p * Math.PI));
+          const dw = sourceImg.width * zoom;
+          const dh = sourceImg.height * zoom;
+          const panX = Math.sin(p * Math.PI * 2) * 18;
+          const panY = Math.cos(p * Math.PI * 2) * 10;
+          ctx.drawImage(sourceImg, (w - dw) / 2 + panX, (h - dh) / 2 + panY, dw, dh);
+
+          // Arena HUD sweep & spark bursts
+          ctx.save();
+          ctx.translate(w / 2, h / 2);
+          ctx.rotate(p * Math.PI * 2);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([14, 10]);
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.min(w, h) * 0.38, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          for (const sp of sparks) {
+            const life = (p * sp.speed + sp.offset) % 1;
+            const r = 40 + life * Math.min(w, h) * 0.45;
+            const sx = w / 2 + Math.cos(sp.angle + p * 1.5) * r;
+            const sy = h / 2 + Math.sin(sp.angle + p * 1.5) * r;
+            ctx.fillStyle = `rgba(251, 191, 36, ${(1 - life).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(14, 14, w - 28, h - 28);
+          ctx.fillStyle = '#f59e0b';
+          ctx.font = 'bold 16px monospace';
+          ctx.fillText(`HIGHLIGHT REEL // ${botName.toUpperCase()}`, 26, 40);
+
+          if (elapsed < totalMs) {
+            requestAnimationFrame(drawFrame);
+          } else {
+            recorder.stop();
+          }
+        };
+
+        requestAnimationFrame(drawFrame);
+      });
+
+      try {
+        await fetch('/api/ai/video', {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            prompt: videoPrompt,
+            aspectRatio: videoAspectRatio,
+            duration: videoDuration,
+            title: `${botName} Combat Highlight`,
+          }),
         });
         onRefreshHistory?.();
+      } catch {
+        // Ignore history sync failure
       }
+
+      setVideoResult({
+        videoDataUrl: recordedUrl,
+        mimeType: 'video/webm',
+      });
     } catch {
-      setVideoError('Network error while animating video.');
+      setVideoError('Could not animate combat highlight clip in browser.');
     } finally {
       setVideoLoading(false);
     }
@@ -539,7 +786,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: IMAGE CREATION & EDITING (gemini-nano-banana-2.1) */}
+          {/* TAB 2: STUDIO IMAGE CREATION & EDITING */}
           {activeTab === 'image' && (
             <div className="grid gap-5 lg:grid-cols-12">
               <div className="space-y-4 lg:col-span-6">
@@ -725,7 +972,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 3: VIDEO ANIMATION (gemini-omni-1.2-flash) */}
+          {/* TAB 3: IN-BROWSER HIGHLIGHT VIDEO ANIMATION */}
           {activeTab === 'video' && (
             <div className="grid gap-5 lg:grid-cols-12">
               <div className="space-y-4 lg:col-span-6">
@@ -860,7 +1107,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 4: GOOGLE SEARCH GROUNDING (gemini-4-hydrogen) */}
+          {/* TAB 4: COMBAT ROBOTICS INTEL SEARCH */}
           {activeTab === 'search' && (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-2.5">
@@ -946,7 +1193,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 5: GOOGLE MAPS GROUNDING (gemini-4-hydrogen) */}
+          {/* TAB 5: MAKER & ARENA SCOUTING */}
           {activeTab === 'maps' && (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-2.5">
@@ -999,7 +1246,7 @@ export const AiForgeStudioModal: React.FC<AiForgeStudioModalProps> = ({
                   {mapsResult.places.length > 0 && (
                     <div className="border-t border-slate-800 pt-3">
                       <div className="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-2">
-                        Verified Google Maps Locations
+                        Location & Maker Search Links
                       </div>
                       <div className="grid gap-2.5 sm:grid-cols-2">
                         {mapsResult.places.map((pl, idx) => (

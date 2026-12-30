@@ -3183,7 +3183,7 @@ export default function App() {
         }}
       />
 
-      {/* AI Forge Studio: Lyria 3 Soundtrack Synthesizer & Multimodal Lab */}
+      {/* AI Forge Studio: Built-in Soundtrack Synthesizer & Media Lab */}
       <AiForgeStudioModal
         open={aiStudioOpen}
         initialTab={aiStudioTab}
@@ -3194,7 +3194,7 @@ export default function App() {
         onClose={() => setAiStudioOpen(false)}
       />
 
-      {/* Real-Time Voice Copilot (Gemini 3.8 Live API WebSocket Bridge) */}
+      {/* Real-Time Voice Copilot (Zero-Billing Local Fallback + Live Link) */}
       <LiveVoiceCopilot
         open={liveVoiceOpen}
         onClose={() => setLiveVoiceOpen(false)}

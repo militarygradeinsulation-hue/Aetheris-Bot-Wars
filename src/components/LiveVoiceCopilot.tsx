@@ -92,6 +92,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
 }) => {
   const [persona, setPersona] = useState<VoicePersona>('engineer');
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+  const [localMode, setLocalMode] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [modelSpeaking, setModelSpeaking] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -102,6 +103,10 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const micMutedRef = useRef(micMuted);
   micMutedRef.current = micMuted;
+  const localModeRef = useRef(localMode);
+  localModeRef.current = localMode;
+  const personaRef = useRef(persona);
+  personaRef.current = persona;
 
   const botConfigRef = useRef(botConfig);
   botConfigRef.current = botConfig;
@@ -122,6 +127,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
   const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const nextStartTimeRef = useRef<number>(0);
   const scheduledSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
 
   const stopOutputPlayback = useCallback(() => {
     scheduledSourcesRef.current.forEach((src) => {
@@ -138,11 +144,26 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
     } else {
       nextStartTimeRef.current = 0;
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
     setModelSpeaking(false);
   }, []);
 
   const disconnectSession = useCallback(() => {
     stopOutputPlayback();
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore
+      }
+      speechRecRef.current = null;
+    }
     if (scriptProcessorRef.current) {
       try {
         scriptProcessorRef.current.disconnect();
@@ -171,6 +192,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
       }
       wsRef.current = null;
     }
+    setLocalMode(false);
     setStatus('idle');
     setModelSpeaking(false);
   }, [stopOutputPlayback]);
@@ -316,6 +338,221 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
     [appendOrMergeTurn],
   );
 
+  const speakLocalReply = useCallback((replyText: string, activePersona: VoicePersona) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(replyText);
+      u.rate = activePersona === 'rex' ? 1.08 : activePersona === 'kira' ? 1.04 : 1.0;
+      u.pitch = activePersona === 'kira' ? 1.12 : activePersona === 'rex' ? 0.94 : 0.98;
+      u.onstart = () => setModelSpeaking(true);
+      u.onend = () => setModelSpeaking(false);
+      u.onerror = () => setModelSpeaking(false);
+      window.speechSynthesis.speak(u);
+    } catch {
+      setModelSpeaking(false);
+    }
+  }, []);
+
+  const runLocalCopilotTurn = useCallback(
+    (rawText: string, activePersona: VoicePersona = personaRef.current) => {
+      const q = rawText.toLowerCase();
+      const speakerTitle =
+        activePersona === 'rex'
+          ? 'REX VANCE (HOST)'
+          : activePersona === 'kira'
+            ? 'KIRA VOLT (ANALYST)'
+            : 'CHIEF ENGINEER ORION';
+
+      const loadoutArgs: Record<string, unknown> = {};
+      const weaponAliases: Array<[RegExp, WeaponId]> = [
+        [/rail\s*gun/, 'railgun'],
+        [/vertical\s*spinner|vspinner/, 'vspinner'],
+        [/horizontal\s*bar|bar\s*spinner|hbar/, 'hbar'],
+        [/body\s*spinner|shell\s*spinner/, 'body_spinner'],
+        [/saw\s*blade|buzzsaw/, 'sawblade'],
+        [/drum/, 'drum'],
+        [/flipper/, 'flipper'],
+        [/hammer|maul/, 'hammer'],
+        [/crush|jaw/, 'crush_jaw'],
+        [/flame|fire/, 'flame'],
+        [/cryo|freeze/, 'cryo_jet'],
+        [/tesla|shock/, 'tesla'],
+        [/laser/, 'laser'],
+        [/mortar|cannon/, 'mortar'],
+        [/lance|spear/, 'lance'],
+        [/magnet/, 'magnet'],
+        [/missile|rocket/, 'missiles'],
+        [/lightning/, 'lightning_strike'],
+        [/bomb/, 'bomb_drop'],
+      ];
+      for (const [rx, wId] of weaponAliases) {
+        if (rx.test(q)) {
+          loadoutArgs.weapon = wId;
+          break;
+        }
+      }
+
+      for (const cId of Object.keys(CHASSIS_CATALOG) as ChassisId[]) {
+        const label = CHASSIS_CATALOG[cId].label.toLowerCase();
+        if (q.includes(cId.replace(/_/g, ' ')) || q.includes(label)) {
+          loadoutArgs.chassis = cId;
+          break;
+        }
+      }
+      for (const aId of Object.keys(ARMOR_CATALOG) as ArmorId[]) {
+        const label = ARMOR_CATALOG[aId].label.toLowerCase();
+        if (q.includes(aId.replace(/_/g, ' ')) || q.includes(label)) {
+          loadoutArgs.armor = aId;
+          break;
+        }
+      }
+      if (/random\s*name|rename|new\s*name/.test(q)) {
+        loadoutArgs.randomizeName = true;
+      }
+      if (Object.keys(loadoutArgs).length > 0) {
+        handleVoiceToolCall('configureBotLoadout', loadoutArgs);
+      }
+
+      const sceneArgs: Record<string, unknown> = {};
+      if (/explod/.test(q)) {
+        const pctMatch = q.match(/(\d{1,3})\s*%/);
+        if (pctMatch) {
+          sceneArgs.explodedRatio = Math.max(0, Math.min(1, Number(pctMatch[1]) / 100));
+        } else if (/assemble|close|reset|0/.test(q)) {
+          sceneArgs.explodedRatio = 0;
+        } else {
+          sceneArgs.explodedRatio = 0.85;
+        }
+      } else if (/reassemble|collapse\s*view/.test(q)) {
+        sceneArgs.explodedRatio = 0;
+      }
+
+      if (/cyber|neon/.test(q)) sceneArgs.lightingPreset = 'cyber_neon';
+      else if (/gold|forge/.test(q)) sceneArgs.lightingPreset = 'golden_forge';
+      else if (/cryo|ice|lab/.test(q)) sceneArgs.lightingPreset = 'cryo_lab';
+      else if (/arena\s*light|default\s*light/.test(q)) sceneArgs.lightingPreset = 'arena';
+
+      for (const aId of Object.keys(ARENA_CATALOG) as ArenaId[]) {
+        if (q.includes(aId.replace(/_/g, ' ')) || q.includes(ARENA_CATALOG[aId].name.toLowerCase())) {
+          sceneArgs.arenaId = aId;
+          break;
+        }
+      }
+
+      if (/start|launch|fight|battle|duel|brawl|practice|survival/.test(q)) {
+        if (/brawl|4\s*bot/.test(q)) sceneArgs.startBattleMode = 'brawl_4bot';
+        else if (/survival/.test(q)) sceneArgs.startBattleMode = 'survival';
+        else if (/practice|test/.test(q)) sceneArgs.startBattleMode = 'practice';
+        else if (/duel|1v1|fight|start\s*battle/.test(q)) sceneArgs.startBattleMode = 'duel_1v1';
+      }
+      if (Object.keys(sceneArgs).length > 0) {
+        handleVoiceToolCall('controlThreeScene', sceneArgs);
+      }
+
+      let reply = '';
+      if (Object.keys(loadoutArgs).length > 0 || Object.keys(sceneArgs).length > 0) {
+        reply =
+          activePersona === 'rex'
+            ? `Boom! Locked those updates onto ${botConfigRef.current.name}—looking ready to tear up the arena floor!`
+            : activePersona === 'kira'
+              ? `Updated your build and 3D rig. Watch your center of mass and weapon spin-up window on entry.`
+              : `Done, Pilot. Applied those changes directly to ${botConfigRef.current.name} in the 3D Hangar.`;
+      } else if (/counter.*spinner|spinner|bar/.test(q)) {
+        reply =
+          activePersona === 'kira'
+            ? 'Angle a sloped AR500 wedge 30 degrees into horizontal bars to deflect energy upward, then rush in before their disk spools back up.'
+            : 'Drive straight into their corner wedge before they hit full RPM—box-rush spinners early and shove them toward the wall spikes!';
+      } else if (/armor|best|build|tip|advice|help/.test(q)) {
+        reply = `${botConfigRef.current.name} is running ${botConfigRef.current.armor.replace(/_/g, ' ')} armor. Try combining a kinetic primary with a high-torque wedge or ask me to equip Railgun, explode the 3D view, or launch a 1v1 duel!`;
+      } else {
+        reply =
+          activePersona === 'rex'
+            ? `Standing by in the booth! Ask me to equip a weapon, light up Cyber Neon, or start a 1v1 duel anytime.`
+            : `Local Pit Chief online for ${botConfigRef.current.name}. You can ask me to change weapons, explode the 3D view, switch lighting, or start a match.`;
+      }
+
+      appendOrMergeTurn('model', speakerTitle, reply);
+      speakLocalReply(reply, activePersona);
+    },
+    [appendOrMergeTurn, handleVoiceToolCall, speakLocalReply],
+  );
+
+  const activateLocalCopilot = useCallback(
+    (selectedPersona: VoicePersona) => {
+      const speakerTitle =
+        selectedPersona === 'rex'
+          ? 'REX VANCE (HOST)'
+          : selectedPersona === 'kira'
+            ? 'KIRA VOLT (ANALYST)'
+            : 'CHIEF ENGINEER ORION';
+
+      setLocalMode(true);
+      setErrorMsg(null);
+      setStatus('connected');
+      setTurns([
+        {
+          id: `init_${Date.now()}`,
+          role: 'tool',
+          speakerLabel: 'LOCAL PIT COPILOT READY',
+          text: `${speakerTitle} active in Zero-Billing Local Mode. Speak or type commands to swap weapons, adjust the 3D exploded view, switch lighting, or launch a battle!`,
+        },
+      ]);
+
+      // Optional browser speech recognition for hands-free voice commands without billing
+      const win = window as unknown as {
+        SpeechRecognition?: new () => {
+          continuous: boolean;
+          interimResults: boolean;
+          lang: string;
+          onresult: ((ev: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          continuous: boolean;
+          interimResults: boolean;
+          lang: string;
+          onresult: ((ev: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+      };
+      const RecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (RecognitionCtor) {
+        try {
+          const rec = new RecognitionCtor();
+          rec.continuous = true;
+          rec.interimResults = false;
+          rec.lang = 'en-US';
+          rec.onresult = (ev) => {
+            if (micMutedRef.current) return;
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              const res = ev.results[i];
+              if (res?.isFinal && res[0]?.transcript) {
+                const spoken = res[0].transcript.trim();
+                if (spoken) {
+                  appendOrMergeTurn('user', 'YOU (PILOT)', spoken);
+                  runLocalCopilotTurn(spoken, personaRef.current);
+                }
+              }
+            }
+          };
+          rec.onerror = () => {
+            // Silently continue in text/chip mode if browser mic recognition stops
+          };
+          rec.start();
+          speechRecRef.current = rec;
+        } catch {
+          // Text & quick-command mode works without SpeechRecognition
+        }
+      }
+    },
+    [appendOrMergeTurn, runLocalCopilotTurn],
+  );
+
   const startLiveSession = useCallback(
     async (selectedPersona: VoicePersona = persona) => {
       disconnectSession();
@@ -329,21 +566,6 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
       const contextSummary = `Bot "${botConfigRef.current.name}", Chassis: ${botConfigRef.current.chassis}, Armor: ${botConfigRef.current.armor}, Weapons: [${weaponsLabel}], Arena: ${arenaLabel}, Mode: ${sceneMode}`;
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        mediaStreamRef.current = stream;
-
-        const inputCtx = new AudioContext({ sampleRate: 16000 });
-        inputAudioCtxRef.current = inputCtx;
-        const outputCtx = new AudioContext({ sampleRate: 24000 });
-        outputAudioCtxRef.current = outputCtx;
-        nextStartTimeRef.current = outputCtx.currentTime;
-
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const qs = new URLSearchParams({
           persona: selectedPersona,
@@ -359,25 +581,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
               ? 'KIRA VOLT (ANALYST)'
               : 'CHIEF ENGINEER ORION';
 
-        ws.onopen = () => {
-          const source = inputCtx.createMediaStreamSource(stream);
-          const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-          scriptProcessorRef.current = processor;
-
-          processor.onaudioprocess = (e) => {
-            if (micMutedRef.current) return;
-            const socket = wsRef.current;
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
-            const inputData = e.inputBuffer.getChannelData(0);
-            const base64Audio = float32ToPcm16Base64(inputData);
-            socket.send(JSON.stringify({ audio: base64Audio }));
-          };
-
-          source.connect(processor);
-          processor.connect(inputCtx.destination);
-        };
-
-        ws.onmessage = (event) => {
+        ws.onmessage = async (event) => {
           try {
             const msg = JSON.parse(event.data) as {
               type: string;
@@ -388,14 +592,59 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
               args?: Record<string, unknown>;
             };
 
+            if (msg.type === 'local_mode') {
+              try {
+                ws.close();
+              } catch {
+                // Ignore
+              }
+              wsRef.current = null;
+              activateLocalCopilot(selectedPersona);
+              return;
+            }
+
             if (msg.type === 'ready') {
+              try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                  audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                  },
+                });
+                mediaStreamRef.current = stream;
+                const inputCtx = new AudioContext({ sampleRate: 16000 });
+                inputAudioCtxRef.current = inputCtx;
+                const outputCtx = new AudioContext({ sampleRate: 24000 });
+                outputAudioCtxRef.current = outputCtx;
+                nextStartTimeRef.current = outputCtx.currentTime;
+
+                const source = inputCtx.createMediaStreamSource(stream);
+                const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+                scriptProcessorRef.current = processor;
+
+                processor.onaudioprocess = (e) => {
+                  if (micMutedRef.current) return;
+                  const socket = wsRef.current;
+                  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+                  const inputData = e.inputBuffer.getChannelData(0);
+                  const base64Audio = float32ToPcm16Base64(inputData);
+                  socket.send(JSON.stringify({ audio: base64Audio }));
+                };
+                source.connect(processor);
+                processor.connect(inputCtx.destination);
+              } catch {
+                // Mic denied: still allow text turns over live link
+              }
+
+              setLocalMode(false);
               setStatus('connected');
               setTurns([
                 {
                   id: `init_${Date.now()}`,
                   role: 'tool',
                   speakerLabel: 'LIVE VOICE LINK ACTIVE',
-                  text: `Connected to ${speakerTitle} via Gemini 3.8 Live (16kHz Mic / 24kHz Neural Audio). Speak naturally or ask to customize your 3D bot & scene!`,
+                  text: `Connected to ${speakerTitle}. Speak naturally or ask to customize your 3D bot & scene!`,
                 },
               ]);
             } else if (msg.type === 'audio' && msg.audio) {
@@ -409,8 +658,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
             } else if (msg.type === 'tool_call' && msg.name) {
               handleVoiceToolCall(msg.name, msg.args || {});
             } else if (msg.type === 'error') {
-              setErrorMsg(msg.error || 'Live voice session encountered an error.');
-              setStatus('error');
+              activateLocalCopilot(selectedPersona);
             }
           } catch {
             // Ignore malformed message
@@ -418,20 +666,16 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
         };
 
         ws.onerror = () => {
-          setErrorMsg('WebSocket connection error while linking to Gemini Live Voice.');
-          setStatus('error');
+          activateLocalCopilot(selectedPersona);
         };
 
         ws.onclose = () => {
-          setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
+          if (!localModeRef.current) {
+            setStatus((prev) => (prev === 'connected' ? 'idle' : prev));
+          }
         };
-      } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Microphone permission is required for real-time voice conversation.';
-        setErrorMsg(message);
-        setStatus('error');
+      } catch {
+        activateLocalCopilot(selectedPersona);
       }
     },
     [
@@ -439,6 +683,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
       selectedArena,
       sceneMode,
       disconnectSession,
+      activateLocalCopilot,
       schedulePcmPlayback,
       stopOutputPlayback,
       appendOrMergeTurn,
@@ -450,11 +695,13 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
     if (e) e.preventDefault();
     const raw = (overrideText ?? textInput).trim();
     if (!raw) return;
-    const socket = wsRef.current;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    appendOrMergeTurn('user', 'YOU (PILOT)', raw);
-    socket.send(JSON.stringify({ text: raw }));
     if (!overrideText) setTextInput('');
+    appendOrMergeTurn('user', 'YOU (PILOT)', raw);
+    if (localModeRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      runLocalCopilotTurn(raw, personaRef.current);
+      return;
+    }
+    wsRef.current.send(JSON.stringify({ text: raw }));
   };
 
   if (!open) return null;
@@ -462,7 +709,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
   return (
     <div
       role="dialog"
-      aria-label="Gemini 3.8 Live Real-Time Voice Copilot"
+      aria-label="Real-Time Pit Chief Voice Copilot"
       className="fixed right-4 bottom-20 z-50 w-[min(420px,94vw)] overflow-hidden rounded-2xl border border-sky-500/50 bg-[#0D1118] text-slate-100 shadow-2xl"
     >
       {/* Header */}
@@ -477,7 +724,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
                 Real-Time Voice Comms
               </span>
               <span className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-sky-300">
-                gemini-3.8-live
+                {localMode ? 'Local Voice & Cmd' : 'Pit Copilot'}
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
@@ -628,7 +875,7 @@ export const LiveVoiceCopilot: React.FC<LiveVoiceCopilotProps> = ({
             <PhoneCall className="h-4 w-4" />
             <span>
               {status === 'connecting'
-                ? 'Connecting Gemini 3.8 Live...'
+                ? 'Connecting Pit Comms...'
                 : 'Start Real-Time Voice Call'}
             </span>
           </button>

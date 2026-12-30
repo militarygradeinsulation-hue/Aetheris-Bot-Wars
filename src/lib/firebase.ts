@@ -135,5 +135,3 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-void testConnection();
-

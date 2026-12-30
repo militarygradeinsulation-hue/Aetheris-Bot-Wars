@@ -690,10 +690,10 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
-  const createGenAiClient = () => {
+  const tryCreateGenAiClient = (): GoogleGenAI | null => {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured on the server.');
+      return null;
     }
     return new GoogleGenAI({
       apiKey,
@@ -728,111 +728,163 @@ async function startServer() {
     if (mediaHistoryStore.length > 30) mediaHistoryStore.pop();
   };
 
-  app.get('/api/ai/history', (_req, res) => {
-    res.json({ items: mediaHistoryStore });
+  app.get('/api/ai/status', (_req, res) => {
+    const configured = Boolean(process.env.GEMINI_API_KEY);
+    res.json({
+      aiConfigured: configured,
+      billingRequired: false,
+      mode: configured ? 'hybrid_free' : 'zero_billing_local',
+    });
   });
 
-  // Lyria 3 AI Music Generation (lyria-3-clip-preview for 30s clips, lyria-3-pro-preview for full tracks)
+  app.get('/api/ai/history', (_req, res) => {
+    res.json({ items: mediaHistoryStore, history: mediaHistoryStore });
+  });
+
+  const synthesizeArenaAnthemWav = (prompt: string, mode: 'clip' | 'full') => {
+    const lower = prompt.toLowerCase();
+    const isCyber = /cyber|dubstep|wobble|synth|neon|electro|techno/.test(lower);
+    const isOrchestral = /symphonic|orchestr|colosseum|choir|epic|brass/.test(lower);
+    const bpmMatch = prompt.match(/(\d{2,3})\s*bpm/i);
+    const bpm = bpmMatch ? Math.max(95, Math.min(180, Number(bpmMatch[1]))) : isCyber ? 140 : isOrchestral ? 128 : 148;
+
+    const sampleRate = 22050;
+    const durationSec = mode === 'full' ? 28 : 16;
+    const totalSamples = sampleRate * durationSec;
+    const pcm = Buffer.alloc(totalSamples * 2);
+
+    const stepSec = 60 / bpm / 4; // 16th-note step
+    const bassScale = isOrchestral
+      ? [55, 55, 65.41, 73.42, 82.41, 73.42, 65.41, 61.74]
+      : isCyber
+        ? [49, 49, 58.27, 65.41, 73.42, 49, 87.31, 65.41]
+        : [55, 55, 61.74, 65.41, 55, 73.42, 82.41, 65.41];
+    const leadPattern = isOrchestral
+      ? [220, 0, 261.63, 293.66, 329.63, 0, 392, 329.63, 293.66, 0, 261.63, 246.94, 220, 261.63, 293.66, 0]
+      : isCyber
+        ? [196, 196, 0, 293.66, 233.08, 0, 349.23, 293.66, 196, 0, 261.63, 233.08, 196, 392, 349.23, 293.66]
+        : [220, 0, 220, 261.63, 220, 293.66, 329.63, 0, 220, 0, 246.94, 261.63, 293.66, 261.63, 246.94, 196];
+
+    let noiseSeed = 1337;
+    const nextNoise = () => {
+      noiseSeed = (noiseSeed * 1664525 + 1013904223) >>> 0;
+      return (noiseSeed / 0xffffffff) * 2 - 1;
+    };
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      const stepIdx = Math.floor(t / stepSec);
+      const stepPos = (t % stepSec) / stepSec;
+      const barStep = stepIdx % 16;
+      const barNum = Math.floor(stepIdx / 16);
+
+      // Kick on 0, 4, 8, 12 (+ double-kick on 14 for metal/industrial)
+      const isKick = barStep % 4 === 0 || (!isOrchestral && barStep === 14);
+      let kick = 0;
+      if (isKick && stepPos < 0.85) {
+        const kt = stepPos * stepSec;
+        const kFreq = 135 * Math.exp(-kt * 24) + 46;
+        kick = Math.sin(2 * Math.PI * kFreq * kt) * Math.exp(-kt * 13) * 0.55;
+      }
+
+      // Snare / metallic anvil hit on 4 & 12
+      const isSnare = barStep === 4 || barStep === 12;
+      let snare = 0;
+      if (isSnare && stepPos < 0.9) {
+        const st = stepPos * stepSec;
+        const clang = Math.sin(2 * Math.PI * 310 * st) * 0.35 + Math.sin(2 * Math.PI * 468 * st) * 0.25;
+        snare = (nextNoise() * 0.55 + clang) * Math.exp(-st * 18) * 0.4;
+      }
+
+      // Crisp hi-hat on odd 8ths
+      let hat = 0;
+      if (barStep % 2 === 1) {
+        const ht = stepPos * stepSec;
+        hat = nextNoise() * Math.exp(-ht * 55) * 0.12;
+      }
+
+      // Bassline wave
+      const bassFreq = bassScale[(Math.floor(stepIdx / 4) + barNum) % bassScale.length];
+      const bassEnv = stepIdx % 2 === 0 ? Math.exp(-stepPos * 1.8) : 0.75;
+      const bassSaw = ((t * bassFreq) % 1) * 2 - 1;
+      const bassSub = Math.sin(2 * Math.PI * bassFreq * t);
+      const wobble = isCyber ? 0.55 + 0.45 * Math.sin(2 * Math.PI * (bpm / 30) * t) : 1;
+      const bass = (bassSaw * 0.42 * wobble + bassSub * 0.58) * bassEnv * 0.32;
+
+      // Lead / Brass riff (enters after 2 bars or active immediately on clip)
+      let lead = 0;
+      const leadFreq = leadPattern[barStep];
+      if (leadFreq > 0 && (mode === 'clip' || barNum >= 1)) {
+        const lt = stepPos * stepSec;
+        const env = Math.exp(-lt * (isOrchestral ? 4 : 7));
+        const sq = Math.sin(2 * Math.PI * leadFreq * t) >= 0 ? 1 : -1;
+        const fifth = Math.sin(2 * Math.PI * leadFreq * 1.5 * t);
+        lead = (sq * 0.45 + fifth * 0.35 + Math.sin(2 * Math.PI * leadFreq * t) * 0.35) * env * 0.22;
+      }
+
+      // Fade in/out cleanly
+      const fadeIn = Math.min(1, t / 0.15);
+      const fadeOut = Math.min(1, (durationSec - t) / 0.6);
+      const sample = Math.tanh((kick + snare + hat + bass + lead) * fadeIn * fadeOut * 1.15);
+      pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sample)) * 32767), i * 2);
+    }
+
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + pcm.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(pcm.length, 40);
+
+    const wavBuf = Buffer.concat([header, pcm]);
+    const styleLabel = isCyber ? 'Cyberpunk Bass Synth' : isOrchestral ? 'Symphonic Colosseum Brass' : 'Industrial Metal Forge';
+    return {
+      audioDataUrl: `data:audio/wav;base64,${wavBuf.toString('base64')}`,
+      lyrics: `[${styleLabel} • ${bpm} BPM • ${durationSec}s Loop]\nArrangement: Kick/Anvil percussion, sub-bass drive, and arena lead riff synthesized locally with zero billing required.`,
+      model: 'aetheris-local-synth',
+    };
+  };
+
+  // Zero-Billing Built-In Arena Anthem Synthesizer
   app.post('/api/ai/music', async (req, res) => {
-    const { prompt, mode, title, imageBase64, imageMimeType } = (req.body || {}) as {
+    const { prompt, mode, title } = (req.body || {}) as {
       prompt?: string;
       mode?: 'clip' | 'full';
       title?: string;
-      imageBase64?: string;
-      imageMimeType?: string;
     };
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) {
       res.status(400).json({ error: 'Music prompt is required.' });
       return;
     }
-    const model = mode === 'full' ? 'lyria-3-pro-preview' : 'lyria-3-clip-preview';
     const trackTitle = String(title || 'Custom Arena Anthem').trim().slice(0, 60);
-
-    try {
-      const ai = createGenAiClient();
-      const stripDataUrl = (raw: string) => {
-        const idx = raw.indexOf('base64,');
-        return idx >= 0 ? raw.slice(idx + 7) : raw;
-      };
-
-      const contents = imageBase64
-        ? {
-            parts: [
-              { text: cleanPrompt },
-              {
-                inlineData: {
-                  data: stripDataUrl(imageBase64),
-                  mimeType: imageMimeType || 'image/jpeg',
-                },
-              },
-            ],
-          }
-        : cleanPrompt;
-
-      const responseStream = await ai.models.generateContentStream({
-        model,
-        contents,
-      });
-
-      const audioChunks: Buffer[] = [];
-      let lyrics = '';
-      let mimeType = 'audio/mpeg';
-
-      for await (const chunk of responseStream) {
-        const parts = chunk.candidates?.[0]?.content?.parts;
-        if (!parts) continue;
-        for (const part of parts) {
-          if (part.inlineData?.data) {
-            if (audioChunks.length === 0 && part.inlineData.mimeType) {
-              mimeType = part.inlineData.mimeType;
-            }
-            audioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
-          }
-          if (part.text) {
-            lyrics += part.text;
-          }
-        }
-      }
-
-      if (audioChunks.length === 0) {
-        res.status(502).json({ error: 'No audio stream returned from Lyria music model.' });
-        return;
-      }
-
-      const audioBase64 = Buffer.concat(audioChunks).toString('base64');
-      const audioDataUrl = `data:${mimeType};base64,${audioBase64}`;
-      recordMediaHistory('music', trackTitle, cleanPrompt, model);
-
-      res.json({
-        audioDataUrl,
-        lyrics: lyrics.trim(),
-        model,
-        title: trackTitle,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Lyria music generation failed.';
-      res.status(500).json({ error: message });
-    }
+    const synth = synthesizeArenaAnthemWav(cleanPrompt, mode === 'full' ? 'full' : 'clip');
+    recordMediaHistory('music', trackTitle, cleanPrompt, synth.model);
+    res.json({
+      audioDataUrl: synth.audioDataUrl,
+      lyrics: synth.lyrics,
+      model: synth.model,
+      title: trackTitle,
+    });
   });
 
-  // AI Bot Concept Art & Livery Image Generation / Editing
+  // Zero-Billing Technical Blueprint & Concept Card Renderer
   app.post('/api/ai/image', async (req, res) => {
     const {
       prompt,
       aspectRatio = '16:9',
-      imageSize = '1K',
-      baseImageBase64,
-      baseImageMimeType = 'image/png',
-      useSearch = false,
       title = 'Bot Concept Art',
     } = (req.body || {}) as {
       prompt?: string;
       aspectRatio?: '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
-      imageSize?: '1K' | '2K' | '4K';
-      baseImageBase64?: string;
-      baseImageMimeType?: string;
-      useSearch?: boolean;
       title?: string;
     };
 
@@ -842,93 +894,57 @@ async function startServer() {
       return;
     }
 
-    const upgradeToHigh = imageSize !== '1K' || Boolean(useSearch);
-    const model = upgradeToHigh ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
-
-    try {
-      const ai = createGenAiClient();
-      const stripDataUrl = (raw: string) => {
-        const idx = raw.indexOf('base64,');
-        return idx >= 0 ? raw.slice(idx + 7) : raw;
-      };
-
-      const parts: Array<
-        | { text: string }
-        | { inlineData: { data: string; mimeType: string } }
-      > = [];
-
-      if (baseImageBase64) {
-        parts.push({
-          inlineData: {
-            data: stripDataUrl(baseImageBase64),
-            mimeType: baseImageMimeType || 'image/png',
-          },
-        });
-      }
-      parts.push({ text: cleanPrompt });
-
-      const response = await ai.models.generateContent({
-        model,
-        contents: { parts },
-        config: {
-          imageConfig: {
-            aspectRatio,
-            ...(upgradeToHigh ? { imageSize } : {}),
-          },
-          ...(useSearch && upgradeToHigh
-            ? {
-                tools: [
-                  {
-                    googleSearch: {
-                      searchTypes: {
-                        webSearch: {},
-                        imageSearch: {},
-                      },
-                    },
-                  },
-                ],
-              }
-            : {}),
-        },
-      });
-
-      let imageUrl = '';
-      let textOut = '';
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data && !imageUrl) {
-          const mime = part.inlineData.mimeType ?? 'image/png';
-          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
-        } else if (part.text) {
-          textOut += part.text;
-        }
-      }
-
-      if (!imageUrl) {
-        res.status(502).json({ error: 'No image returned from Gemini image model.' });
-        return;
-      }
-
-      recordMediaHistory('image', String(title), cleanPrompt, model);
-      res.json({ imageUrl, text: textOut.trim(), model });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Image generation failed.';
-      res.status(500).json({ error: message });
-    }
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const dims: Record<string, [number, number]> = {
+      '1:1': [800, 800],
+      '16:9': [960, 540],
+      '9:16': [540, 960],
+      '4:3': [800, 600],
+      '3:4': [600, 800],
+    };
+    const [w, h] = dims[aspectRatio] || [960, 540];
+    const safeTitle = esc(String(title).slice(0, 40));
+    const safePrompt = esc(cleanPrompt.slice(0, 92));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#0b1017"/>
+          <stop offset="55%" stop-color="#131c29"/>
+          <stop offset="100%" stop-color="#1c140d"/>
+        </linearGradient>
+        <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+          <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="1"/>
+        </pattern>
+      </defs>
+      <rect width="${w}" height="${h}" fill="url(#bg)"/>
+      <rect width="${w}" height="${h}" fill="url(#grid)" opacity="0.65"/>
+      <rect x="24" y="24" width="${w - 48}" height="${h - 48}" rx="16" fill="none" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="2"/>
+      <circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) * 0.25}" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="10 6"/>
+      <polygon points="${w / 2},${h / 2 - 85} ${w / 2 + 115},${h / 2 + 45} ${w / 2 - 115},${h / 2 + 45}" fill="#1e293b" stroke="#f59e0b" stroke-width="4"/>
+      <circle cx="${w / 2}" cy="${h / 2 - 8}" r="36" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+      <text x="44" y="64" fill="#f59e0b" font-family="monospace" font-size="18" font-weight="bold">${safeTitle}</text>
+      <text x="44" y="${h - 44}" fill="#cbd5e1" font-family="sans-serif" font-size="14">${safePrompt}</text>
+    </svg>`;
+    const imageUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+    const model = 'aetheris-blueprint-renderer';
+    recordMediaHistory('image', String(title), cleanPrompt, model);
+    res.json({
+      imageUrl,
+      text: 'Rendered locally with the built-in zero-billing studio engine.',
+      model,
+    });
   });
 
-  // Omni Flash Video Generation & Image-to-Video Highlight Animation (gemini-omni-1.2-flash)
+  // Zero-Billing Highlight Reel Metadata & History Endpoint (canvas WebM rendered in browser)
   app.post('/api/ai/video', async (req, res) => {
     const {
       prompt,
-      imageBase64,
-      imageMimeType = 'image/png',
       aspectRatio = '16:9',
       duration = '5s',
       title = 'Combat Highlight Video',
     } = (req.body || {}) as {
       prompt?: string;
-      imageBase64?: string;
-      imageMimeType?: string;
       aspectRatio?: '16:9' | '9:16';
       duration?: '5s' | '10s';
       title?: string;
@@ -938,60 +954,59 @@ async function startServer() {
       String(prompt || '').trim() ||
       'Dynamic combat robot spinning its weapon on the steel arena floor with sparks flying.';
 
-    try {
-      const ai = createGenAiClient();
-      const stripDataUrl = (raw: string) => {
-        const idx = raw.indexOf('base64,');
-        return idx >= 0 ? raw.slice(idx + 7) : raw;
-      };
-
-      const input = imageBase64
-        ? [
-            {
-              type: 'image' as const,
-              mime_type: imageMimeType || 'image/png',
-              data: stripDataUrl(imageBase64),
-            },
-            {
-              type: 'text' as const,
-              text: cleanPrompt,
-            },
-          ]
-        : cleanPrompt;
-
-      const interaction = await ai.interactions.create(
-        {
-          model: 'gemini-omni-1.2-flash',
-          input,
-          background: false,
-          store: false,
-          stream: false,
-          response_format: {
-            type: 'video',
-            aspect_ratio: aspectRatio,
-            duration,
-            resolution: '720p',
-          },
-        },
-        { timeout: 300000 },
-      );
-
-      const videoPart = interaction.output_video;
-      if (!videoPart || !videoPart.data) {
-        res.status(502).json({ error: 'No video data returned from Omni Flash.' });
-        return;
-      }
-      const mimeType = videoPart.mime_type || 'video/mp4';
-      const videoDataUrl = `data:${mimeType};base64,${videoPart.data}`;
-      recordMediaHistory('video', String(title), cleanPrompt, 'gemini-omni-1.2-flash');
-      res.json({ videoDataUrl, mimeType });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Video animation failed.';
-      res.status(500).json({ error: message });
-    }
+    recordMediaHistory('video', String(title), cleanPrompt, 'aetheris-canvas-reel');
+    res.json({
+      mode: 'client_canvas_reel',
+      prompt: cleanPrompt,
+      aspectRatio,
+      duration,
+    });
   });
 
-  // Google Search Grounded Combat Robotics Intel (gemini-4-hydrogen)
+  const buildLocalCombatIntel = (query: string) => {
+    const q = query.toLowerCase();
+    const sections: string[] = [];
+    if (/(armor|ar500|titanium|uhmw|steel|plate|thickness)/.test(q)) {
+      sections.push(
+        'Armor Metallurgy Comparison (250lb Heavyweight Class):\n' +
+          '• AR500 Steel (500 BHN): Extreme impact and abrasion resistance for vertical/horizontal spinner shields. Typical thickness: 3/16" to 3/8" (4.7–9.5 mm) sloped at 30–45°.\n' +
+          '• Grade 5 Titanium (Ti-6Al-4V): ~43% lighter than steel with high yield strength (~880 MPa). Best for forks, wedges, and shock-mounted side skirts (1/4" to 3/8").\n' +
+          '• UHMW-PE: Ultra-high impact absorption and low friction; absorbs big hits without brittle cracking. Ideal at 1/2" to 1" for back plates, wheel guards, and sacrificial bumpers.',
+      );
+    }
+    if (/(spinner|flipper|tip speed|kinetic|hammer|weapon|energy|rpm)/.test(q)) {
+      sections.push(
+        'Weapon Physics & Tip Speed Guidelines:\n' +
+          '• Tip Speed Cap: Major tournaments cap spinning weapon tip speed at 250 mph (~111.8 m/s). Increasing diameter lets you lower RPM while keeping maximum tip velocity.\n' +
+          '• Kinetic Energy Formula: E = 0.5 × I × ω². Concentrating mass near the outer rim (bar/disk flywheel) maximizes stored Joules per pound.\n' +
+          '• Flippers vs Spinners: Pneumatic/hydraulic flippers excel at ring-outs and flipping unbalanced vertical spinners; vertical disks deliver massive uppercuts into opponent baseplates.',
+      );
+    }
+    if (/(rule|lipo|battery|active|motor|brushless|esc|vesc|drive)/.test(q)) {
+      sections.push(
+        'Powertrain, LiPo & Active Weapon Rules:\n' +
+          '• Active Weapon Requirement: Bots must field an independently powered active weapon (spinner, lifter, flipper, hammer, or crusher) rather than pure wedge bricks.\n' +
+          '• LiPo Safety: 6S–12S packs rated at 40C–70C paired with VESC or high-current brushless ESCs prevent voltage sag on rapid weapon spin-up.',
+      );
+    }
+    if (sections.length === 0) {
+      sections.push(
+        'Combat Robotics Engineering Summary:\n' +
+          '• Balance chassis center of gravity low and slightly forward over your drive wheels so wedges keep ground bite.\n' +
+          '• Shock-mount electronics (receiver, ESCs, LiPo cells) inside high-density foam or TPU cradles to survive 50G+ weapon impacts.\n' +
+          '• Match your armor profile to opponent threats: sloped AR500 steel against horizontal bars, hinged Ti forks against wedges.',
+      );
+    }
+    return {
+      text: sections.join('\n\n'),
+      sources: [
+        { uri: 'https://battlebots.com/rules/', title: 'Heavyweight Combat Robotics Rules & Tip Speed Reference' },
+        { uri: 'https://www.riobotz.com/tutorials', title: 'RioBotz Combat Robot Tutorial (Armor & Weapon Design)' },
+      ],
+    };
+  };
+
+  // Combat Robotics Engineering Intel (optional free-tier Gemini with instant zero-billing local knowledge fallback)
   app.post('/api/ai/search-intel', async (req, res) => {
     const { query } = (req.body || {}) as { query?: string };
     const cleanQuery = String(query || '').trim();
@@ -1000,41 +1015,45 @@ async function startServer() {
       return;
     }
 
-    try {
-      const ai = createGenAiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanQuery,
-        config: {
-          systemInstruction:
-            'You are the Chief Combat Robotics Engineer for Aetheris Bot Wars. Provide concise, accurate mechanical engineering and combat robotics insights.',
-          tools: [{ googleSearch: {} }],
-        },
-      });
-
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      const sources: Array<{ uri: string; title: string }> = [];
-      for (const c of chunks) {
-        const web = (c as { web?: { uri?: string; title?: string } }).web;
-        if (web?.uri) {
-          sources.push({
-            uri: web.uri,
-            title: web.title || web.uri,
-          });
+    const ai = tryCreateGenAiClient();
+    if (ai) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: cleanQuery,
+          system_instruction:
+            'You are the Chief Combat Robotics Engineer for ForgeClash. Provide concise, accurate mechanical engineering and combat robotics insights.',
+          tools: [{ type: 'google_search' }],
+          store: false,
+        });
+        const typedInteraction = interaction as unknown as {
+          output_text?: string;
+          outputs?: Array<{ type?: string; text?: string }>;
+        };
+        let text = typedInteraction.output_text || '';
+        if (!text && Array.isArray(typedInteraction.outputs)) {
+          for (const out of typedInteraction.outputs) {
+            if (out.type === 'text' && out.text) {
+              text += out.text;
+            }
+          }
         }
+        if (text.trim()) {
+          res.json({
+            text: text.trim(),
+            sources: [],
+          });
+          return;
+        }
+      } catch {
+        // Fall through cleanly to local zero-billing engineering intel
       }
-
-      res.json({
-        text: response.text ?? '',
-        sources,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Search grounding failed.';
-      res.status(500).json({ error: message });
     }
+
+    res.json(buildLocalCombatIntel(cleanQuery));
   });
 
-  // Google Maps Grounded Robotics & Fabrication Scouting (gemini-4-hydrogen)
+  // Zero-Billing Robotics & Fabrication Scouting
   app.post('/api/ai/maps-scouting', async (req, res) => {
     const { query, lat, lng } = (req.body || {}) as {
       query?: string;
@@ -1047,62 +1066,35 @@ async function startServer() {
       return;
     }
 
-    try {
-      const ai = createGenAiClient();
-      const hasCoords = typeof lat === 'number' && typeof lng === 'number' && !Number.isNaN(lat) && !Number.isNaN(lng);
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanQuery,
-        config: {
-          tools: [{ googleMaps: {} }],
-          ...(hasCoords
-            ? {
-                toolConfig: {
-                  retrievalConfig: {
-                    latLng: {
-                      latitude: lat!,
-                      longitude: lng!,
-                    },
-                  },
-                },
-              }
-            : {}),
+    const hasCoords =
+      typeof lat === 'number' && typeof lng === 'number' && !Number.isNaN(lat) && !Number.isNaN(lng);
+    const encodedQuery = encodeURIComponent(cleanQuery);
+    const coordSuffix = hasCoords ? `/@${lat},${lng},12z` : '';
+
+    res.json({
+      text:
+        (hasCoords
+          ? `Prepared zero-billing scouting links centered near (${lat}, ${lng}) for "${cleanQuery}".\n\n`
+          : `Prepared zero-billing scouting links for "${cleanQuery}".\n\n`) +
+        'Tip: Look for waterjet / laser-cutting metal shops for AR500 plates, local makerspaces with 3-axis CNC mills & TIG welders, and regional combat robotics leagues (NHRL, Robot Ruckus, Maker Faire).',
+      places: [
+        {
+          uri: `https://www.google.com/maps/search/${encodedQuery}${coordSuffix}`,
+          title: `Search Google Maps: ${cleanQuery.slice(0, 48)}`,
+          reviews: ['Direct map search link — no Cloud Billing or API quota required.'],
         },
-      });
-
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      const places: Array<{ uri: string; title: string; reviews: string[] }> = [];
-      for (const c of chunks) {
-        const maps = (
-          c as {
-            maps?: {
-              uri?: string;
-              title?: string;
-              placeAnswerSources?: { reviewSnippets?: Array<{ text?: string }> };
-            };
-          }
-        ).maps;
-        if (maps?.uri) {
-          const reviews =
-            maps.placeAnswerSources?.reviewSnippets
-              ?.map((r) => r.text || '')
-              .filter(Boolean) ?? [];
-          places.push({
-            uri: maps.uri,
-            title: maps.title || 'View on Google Maps',
-            reviews,
-          });
-        }
-      }
-
-      res.json({
-        text: response.text ?? '',
-        places,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Maps grounding failed.';
-      res.status(500).json({ error: message });
-    }
+        {
+          uri: `https://www.openstreetmap.org/search?query=${encodedQuery}`,
+          title: `Search OpenStreetMap: ${cleanQuery.slice(0, 48)}`,
+          reviews: ['Open community map search for fabrication shops, makerspaces, and venues.'],
+        },
+        {
+          uri: 'https://www.robotcombatevents.com/',
+          title: 'Robot Combat Events Global Directory',
+          reviews: ['Find active antweight, beetleweight, and heavyweight bot combat tournaments.'],
+        },
+      ],
+    });
   });
 
   app.get('/api/bootstrap', (_req, res) => {
@@ -1955,7 +1947,7 @@ async function startServer() {
 
       ai.live
         .connect({
-          model: 'gemini-3.8-live',
+          model: 'gemini-4-live',
           config: {
             responseModalities: [Modality.AUDIO],
             speechConfig: {
@@ -2036,7 +2028,11 @@ async function startServer() {
     }
 
     try {
-      const ai = createGenAiClient();
+      const ai = tryCreateGenAiClient();
+      if (!ai) {
+        res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
+        return;
+      }
       const voiceName: 'Puck' | 'Kore' = voiceRole === 'rex' ? 'Puck' : 'Kore';
       const stylePrompt =
         voiceRole === 'rex'
@@ -2044,7 +2040,6 @@ async function startServer() {
           : 'Live robotics combat analyst and color commentator, natural, expressive, conversational human voice';
 
       let wavBase64 = '';
-      let primaryErr = '';
       try {
         const response = await ai.models.generateContent({
           model: 'gemini-3.8-flash-lite-tts',
@@ -2072,8 +2067,8 @@ async function startServer() {
         });
 
         wavBase64 = extractWavBase64FromParts(response.candidates?.[0]?.content?.parts);
-      } catch (e) {
-        primaryErr = e instanceof Error ? e.message : String(e);
+      } catch {
+        // Fallback to live or browser speech below
       }
 
       if (!wavBase64) {
@@ -2081,9 +2076,9 @@ async function startServer() {
           const pcm = await synthesizeSpeechViaLive(ai, cleanText, voiceName, stylePrompt);
           const tailPad = Buffer.alloc(Math.floor(24000 * 0.08) * 2);
           wavBase64 = pcm16ToWavBuffer(Buffer.concat([pcm, tailPad]), 24000, 1, 16).toString('base64');
-        } catch (liveErr) {
-          const liveMsg = liveErr instanceof Error ? liveErr.message : String(liveErr);
-          throw new Error(`TTS failed | primary: ${primaryErr} | live: ${liveMsg}`);
+        } catch {
+          res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
+          return;
         }
       }
 
@@ -2094,9 +2089,8 @@ async function startServer() {
       ttsCache.set(cacheKey, wavBase64);
 
       res.json({ audioBase64: wavBase64, mimeType: 'audio/wav' });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'TTS generation failed';
-      res.status(500).json({ error: message });
+    } catch {
+      res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
     }
   });
 
@@ -2127,10 +2121,13 @@ async function startServer() {
     }
 
     try {
-      const ai = createGenAiClient();
+      const ai = tryCreateGenAiClient();
+      if (!ai) {
+        res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
+        return;
+      }
 
       let wavBase64 = '';
-      let primaryErr = '';
       const isSingleSpeaker = Boolean(cleanRex) !== Boolean(cleanKira);
 
       if (isSingleSpeaker) {
@@ -2165,8 +2162,8 @@ async function startServer() {
             },
           });
           wavBase64 = extractWavBase64FromParts(response.candidates?.[0]?.content?.parts);
-        } catch (e) {
-          primaryErr = e instanceof Error ? e.message : String(e);
+        } catch {
+          // Fallback cleanly below
         }
       } else {
         try {
@@ -2227,8 +2224,8 @@ async function startServer() {
           });
 
           wavBase64 = extractWavBase64FromParts(response.candidates?.[0]?.content?.parts);
-        } catch (e) {
-          primaryErr = e instanceof Error ? e.message : String(e);
+        } catch {
+          // Fallback cleanly below
         }
       }
 
@@ -2256,13 +2253,13 @@ async function startServer() {
           const tailPad = Buffer.alloc(Math.floor(24000 * 0.08) * 2);
           const combinedPcm = Buffer.concat([tracks[0], silenceGap, tracks[1], tailPad]);
           if (tracks[0].length === 0 && tracks[1].length === 0) {
-            res.status(502).json({ error: 'No audio returned from Gemini voice synthesis' });
+            res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
             return;
           }
           wavBase64 = pcm16ToWavBuffer(combinedPcm, 24000, 1, 16).toString('base64');
-        } catch (liveErr) {
-          const liveMsg = liveErr instanceof Error ? liveErr.message : String(liveErr);
-          throw new Error(`Duo TTS failed | primary: ${primaryErr} | live: ${liveMsg}`);
+        } catch {
+          res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
+          return;
         }
       }
 
@@ -2273,9 +2270,8 @@ async function startServer() {
       ttsCache.set(cacheKey, wavBase64);
 
       res.json({ audioBase64: wavBase64, mimeType: 'audio/wav' });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Multi-speaker TTS failed';
-      res.status(500).json({ error: message });
+    } catch {
+      res.json({ audioBase64: '', mimeType: 'audio/wav', fallback: 'browser_speech' });
     }
   });
 
@@ -2415,7 +2411,7 @@ async function startServer() {
     }
   });
 
-  // Real-time bidirectional voice conversation via Gemini Live API (gemini-3.8-live)
+  // Real-time bidirectional voice conversation via Gemini Live API (gemini-4-live) with zero-billing local fallback
   const liveVoiceTools: FunctionDeclaration[] = [
     {
       name: 'configureBotLoadout',
@@ -2495,9 +2491,15 @@ async function startServer() {
 
     const sessionPromise = (async () => {
       try {
-        const ai = createGenAiClient();
+        const ai = tryCreateGenAiClient();
+        if (!ai) {
+          if (clientWs.readyState === WebSocket.OPEN) {
+            clientWs.send(JSON.stringify({ type: 'local_mode', reason: 'zero_billing_local' }));
+          }
+          return null;
+        }
         const session = await ai.live.connect({
-          model: 'gemini-3.8-live',
+          model: 'gemini-4-live',
           config: {
             responseModalities: [Modality.AUDIO],
             speechConfig: {
@@ -2568,8 +2570,8 @@ async function startServer() {
             },
             onerror: (err: unknown) => {
               if (clientWs.readyState === WebSocket.OPEN) {
-                const msg = err instanceof Error ? err.message : 'Gemini Live session error';
-                clientWs.send(JSON.stringify({ type: 'error', error: msg }));
+                const msg = err instanceof Error ? err.message : 'Local fallback active';
+                clientWs.send(JSON.stringify({ type: 'local_mode', reason: msg }));
               }
             },
             onclose: () => {
@@ -2591,8 +2593,8 @@ async function startServer() {
         return session;
       } catch (err) {
         if (clientWs.readyState === WebSocket.OPEN) {
-          const msg = err instanceof Error ? err.message : 'Failed to connect to Gemini Live API';
-          clientWs.send(JSON.stringify({ type: 'error', error: msg }));
+          const msg = err instanceof Error ? err.message : 'zero_billing_local';
+          clientWs.send(JSON.stringify({ type: 'local_mode', reason: msg }));
         }
         return null;
       }

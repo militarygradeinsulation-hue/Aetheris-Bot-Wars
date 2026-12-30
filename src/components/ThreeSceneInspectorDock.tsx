@@ -215,7 +215,7 @@ export const ThreeSceneInspectorDock: React.FC<ThreeSceneInspectorDockProps> = (
               type="button"
               onClick={onOpenAiStudio}
               className="flex items-center gap-1.5 rounded-xl border border-amber-500/50 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25 transition"
-              title="Open Lyria AI Music Generator & Media Lab"
+              title="Open Built-In Anthem Forge & Media Lab"
             >
               <Music className="h-3.5 w-3.5 text-amber-400" />
               <span>AI Music & Lab</span>
@@ -229,7 +229,7 @@ export const ThreeSceneInspectorDock: React.FC<ThreeSceneInspectorDockProps> = (
                   ? 'border-sky-400 bg-sky-500 text-slate-950'
                   : 'border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
               }`}
-              title="Open Real-Time Voice Conversation (gemini-3.8-live)"
+              title="Open Real-Time Pit Chief Voice Copilot"
             >
               <Radio className="h-3.5 w-3.5" />
               <span>Live Voice AI</span>
